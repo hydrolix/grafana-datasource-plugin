@@ -3,6 +3,7 @@ import { ErrorMessageBeautifier } from "./errorBeautifier";
 import { ErrorFixSuggestion, ExposeErrorsOptions } from "../types";
 import { matchSolutionTemplate } from "./errorSolution";
 import {VariableWithOptions} from "@grafana/data";
+import { unusableExposeErrorsFields } from "../defaultConfigs";
 
 export class ErrorExposer {
   constructor(
@@ -13,11 +14,8 @@ export class ErrorExposer {
 
   public async addErrorToVariable(message: string) {
     if (
-      !this.settings ||
       !this.settings.enabled ||
-      !this.settings.variableName ||
-      !this.settings.maxCount ||
-      !this.settings.ttl
+      unusableExposeErrorsFields(this.settings).length > 0
     ) {
       return;
     }

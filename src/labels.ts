@@ -146,18 +146,24 @@ export default {
           description:
             "Name of the dashboard variable to store error information",
           placeholder: "hdx_query_errors",
+          error:
+            "Enter a variable name. No errors are recorded until you do.",
         },
         exposeErrorsMaxCount: {
           testId: "data-testid hdx_exposeErrorsMaxCount",
           label: "Max Error Count",
           description: "Maximum number of errors to store",
           placeholder: "5",
+          error:
+            "Enter a number of 1 or more. No errors are recorded until you do.",
         },
         exposeErrorsTtl: {
           testId: "data-testid hdx_exposeErrorsTtl",
           label: "Error TTL (seconds)",
           description: "Time to live for stored errors in seconds",
           placeholder: "300",
+          error:
+            "Enter a number of seconds above 0. No errors are recorded until you do.",
         },
       },
     },

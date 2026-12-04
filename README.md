@@ -101,6 +101,9 @@ monitoring, and custom error handling within your dashboards.
   removed (default: `300`).
 - **Solution Templates** - Download the error solution templates in JSON format
 
+Errors are recorded only on a dashboard that has a variable with the configured name. No errors are recorded while
+Variable Name is empty, Max Error Count is below 1 or Error TTL is 0 or less; the config page marks such a field.
+
 
 When enabled, query errors are automatically captured and stored in the specified dashboard variable, allowing you to 
 display error messages in error panel.
