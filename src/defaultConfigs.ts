@@ -37,3 +37,32 @@ export function resolveExposeErrors(
   );
   return { ...defaultConfigs.exposeErrors, ...stored };
 }
+
+export type ExposeErrorsField = "variableName" | "maxCount" | "ttl";
+
+/**
+ * The resolved settings with which the error exposer records nothing. The
+ * exposer skips on any of them and the config editor marks each one, so the
+ * two agree. Stored `jsonData` is not type-checked: a provisioned value can be
+ * any JSON type, and a quoted number counts as the number it spells, as it
+ * does in the exposer's arithmetic.
+ */
+export function unusableExposeErrorsFields(
+  settings: Required<ExposeErrorsOptions>
+): ExposeErrorsField[] {
+  const unusable: ExposeErrorsField[] = [];
+  if (
+    typeof settings.variableName !== "string" ||
+    settings.variableName.trim() === ""
+  ) {
+    unusable.push("variableName");
+  }
+  // Negated so that NaN, which fails every comparison, is unusable.
+  if (!(Number(settings.maxCount) >= 1)) {
+    unusable.push("maxCount");
+  }
+  if (!(Number(settings.ttl) > 0)) {
+    unusable.push("ttl");
+  }
+  return unusable;
+}

@@ -78,4 +78,30 @@ describe("ErrorExposer", () => {
     await exposer.addErrorToVariable("boom");
     expect(locationService.partial).not.toHaveBeenCalled();
   });
+
+  describe("with a custom variable name", () => {
+    const settings = resolveExposeErrors({ variableName: "my_errs" });
+
+    it("writes the error under that name", async () => {
+      const exposer = new ErrorExposer(
+        new ErrorMessageBeautifier(),
+        templateSrvWith([{ ...errorsVariable, name: "my_errs" }]),
+        settings
+      );
+      await exposer.addErrorToVariable("boom");
+      const [params] = (locationService.partial as jest.Mock).mock.calls[0];
+      expect(Object.keys(params)).toEqual(["var-my_errs"]);
+      expect(JSON.parse(params["var-my_errs"])[0].message).toContain("boom");
+    });
+
+    it("does not write to a variable with the default name", async () => {
+      const exposer = new ErrorExposer(
+        new ErrorMessageBeautifier(),
+        templateSrvWith([errorsVariable]),
+        settings
+      );
+      await exposer.addErrorToVariable("boom");
+      expect(locationService.partial).not.toHaveBeenCalled();
+    });
+  });
 });

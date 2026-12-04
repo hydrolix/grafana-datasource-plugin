@@ -635,6 +635,81 @@ describe("ConfigEditor", () => {
         screen.queryByLabelText(labels.exposeErrorsTtl.label)
       ).not.toBeInTheDocument();
     });
+
+    it("shows the values of a stored custom block", () => {
+      render(
+        <ConfigEditor
+          {...getDefaultProps({
+            exposeErrors: {
+              enabled: true,
+              variableName: "my_errs",
+              maxCount: 2,
+              ttl: 60,
+            },
+          })}
+        />
+      );
+      expandAdditionalSettings();
+      expect(
+        screen.getByLabelText(labels.exposeErrorsVariableName.label)
+      ).toHaveValue("my_errs");
+      expect(screen.getByLabelText(labels.exposeErrorsMaxCount.label)).toHaveValue(2);
+      expect(screen.getByLabelText(labels.exposeErrorsTtl.label)).toHaveValue(60);
+    });
+
+    it("marks no field when the settings are usable", () => {
+      render(<ConfigEditor {...getDefaultProps({})} />);
+      expandAdditionalSettings();
+      for (const error of [
+        labels.exposeErrorsVariableName.error,
+        labels.exposeErrorsMaxCount.error,
+        labels.exposeErrorsTtl.error,
+      ]) {
+        expect(screen.queryByText(error)).not.toBeInTheDocument();
+      }
+    });
+
+    it("marks only the unusable field and keeps the switch on", () => {
+      render(
+        <ConfigEditor {...getDefaultProps({ exposeErrors: { maxCount: 0 } })} />
+      );
+      expandAdditionalSettings();
+      expect(enabledSwitch()).toBeChecked();
+      expect(
+        screen.getByText(labels.exposeErrorsMaxCount.error)
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByText(labels.exposeErrorsVariableName.error)
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByText(labels.exposeErrorsTtl.error)
+      ).not.toBeInTheDocument();
+    });
+
+    it("keeps a cleared field empty and marks it", () => {
+      const onOptionsChange = jest.fn();
+      const props = getDefaultProps({});
+      const { rerender } = render(
+        <ConfigEditor {...props} onOptionsChange={onOptionsChange} />
+      );
+      expandAdditionalSettings();
+      fireEvent.change(screen.getByLabelText(labels.exposeErrorsMaxCount.label), {
+        target: { value: "" },
+      });
+      rerender(
+        <ConfigEditor
+          {...props}
+          options={onOptionsChange.mock.lastCall![0]}
+          onOptionsChange={onOptionsChange}
+        />
+      );
+      expect(
+        screen.getByLabelText(labels.exposeErrorsMaxCount.label)
+      ).toHaveValue(null);
+      expect(
+        screen.getByText(labels.exposeErrorsMaxCount.error)
+      ).toBeInTheDocument();
+    });
   });
 
   // it('port input is enabled', () => {
