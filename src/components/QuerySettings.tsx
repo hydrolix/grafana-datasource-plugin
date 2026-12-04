@@ -8,9 +8,8 @@ import { GrafanaTheme2 } from "@grafana/data";
 import { css } from "@emotion/css";
 import { QuerySetting, QuerySettingDefinition } from "../types";
 
-// "string" marks a row added by "new setting" whose name is not picked yet.
 type SettingRow = QuerySetting & {
-  type: QuerySettingDefinition["type"] | "string" | undefined;
+  type: QuerySettingDefinition["type"] | undefined;
 };
 
 interface Props {
@@ -63,7 +62,7 @@ export function QuerySettings({ settings, onSettingsChange }: Props) {
   const newSetting = useCallback(() => {
     updateSettings([
       ...settingsArray,
-      { setting: "", value: "", type: "string" },
+      { setting: "", value: "", type: undefined },
     ]);
   }, [settingsArray, updateSettings]);
 
@@ -144,8 +143,8 @@ export function QuerySettings({ settings, onSettingsChange }: Props) {
         );
       case "text":
       case "duration":
-      case "string":
-      // A saved setting this plugin version does not define.
+      // A blank "new setting" row, or a saved setting this plugin version
+      // does not define.
       case undefined:
         return (
           <Input
