@@ -149,6 +149,12 @@ describe("QuerySettings", () => {
   // `src/queryCommentDefault.test.ts`. The end-to-end "pick from dropdown →
   // input filled" flow is exercised in Playwright (`tests/queryComment.spec.ts`)
   // because driving react-select through jsdom is brittle (see preamble).
+  it("renders a saved setting named like an Object.prototype member as a text input", async () => {
+    setup([{ setting: "constructor", value: "x" }]);
+    await expand();
+    expect(screen.getByLabelText("constructor")).toHaveValue("x");
+  });
+
   it("round-trip: a saved custom value is not overwritten with the default on mount", async () => {
     setup([{ setting: "hdx_query_admin_comment", value: "custom note" }]);
     await expand();

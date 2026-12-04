@@ -20,21 +20,22 @@ interface Props {
 export function QuerySettings({ settings, onSettingsChange }: Props) {
   const styles = useStyles2(getStyles);
   const [isOpen, toggleOpen] = useToggle(false);
+  // A Map, not an object: a stored name such as "constructor" must not
+  // resolve to an Object.prototype member.
   const settingTypes = useMemo(
     () =>
-      labels.components.querySettings.values.reduce(
-        (acc, current) => {
-          acc[current.setting] = current.type;
-          return acc;
-        },
-        {} as Partial<Record<string, QuerySettingDefinition["type"]>>
+      new Map<string, QuerySettingDefinition["type"]>(
+        labels.components.querySettings.values.map((definition) => [
+          definition.setting,
+          definition.type,
+        ])
       ),
     []
   );
   const [settingsArray, setSettingsArray] = useState<SettingRow[]>(
     settings.map((setting) => ({
       ...setting,
-      type: settingTypes[setting.setting],
+      type: settingTypes.get(setting.setting),
     }))
   );
   const options = useMemo(() => {
@@ -72,7 +73,7 @@ export function QuerySettings({ settings, onSettingsChange }: Props) {
       copy[index] = {
         setting: setting,
         value: defaultValueFor(setting),
-        type: settingTypes[setting],
+        type: settingTypes.get(setting),
       };
       updateSettings(copy);
     },
