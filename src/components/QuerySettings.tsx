@@ -6,7 +6,12 @@ import { Box, Collapse, Input, Select, Stack, useStyles2 } from "@grafana/ui";
 import { useToggle } from "react-use";
 import { GrafanaTheme2 } from "@grafana/data";
 import { css } from "@emotion/css";
-import { QuerySetting } from "../types";
+import { QuerySetting, QuerySettingDefinition } from "../types";
+
+// "string" marks a row added by "new setting" whose name is not picked yet.
+type SettingRow = QuerySetting & {
+  type: QuerySettingDefinition["type"] | "string" | undefined;
+};
 
 interface Props {
   onSettingsChange: (settings: QuerySetting[]) => void;
@@ -18,13 +23,16 @@ export function QuerySettings({ settings, onSettingsChange }: Props) {
   const [isOpen, toggleOpen] = useToggle(false);
   const settingTypes = useMemo(
     () =>
-      labels.components.querySettings.values.reduce((acc, current) => {
-        acc[current.setting] = current.type;
-        return acc;
-      }, {} as { [setting: string]: string }),
+      labels.components.querySettings.values.reduce(
+        (acc, current) => {
+          acc[current.setting] = current.type;
+          return acc;
+        },
+        {} as Partial<Record<string, QuerySettingDefinition["type"]>>
+      ),
     []
   );
-  const [settingsArray, setSettingsArray] = useState(
+  const [settingsArray, setSettingsArray] = useState<SettingRow[]>(
     settings.map((setting) => ({
       ...setting,
       type: settingTypes[setting.setting],
@@ -46,7 +54,7 @@ export function QuerySettings({ settings, onSettingsChange }: Props) {
   }, [settingsArray]);
 
   const updateSettings = useCallback(
-    (settings: Array<{ setting: string; value: string; type: string }>) => {
+    (settings: SettingRow[]) => {
       setSettingsArray(settings);
       onSettingsChange(settings);
     },
@@ -96,59 +104,64 @@ export function QuerySettings({ settings, onSettingsChange }: Props) {
     [settingsArray, updateSettings]
   );
 
-  const settingInput = (setting: {
-    setting: string;
-    value: string;
-    type: string;
-  }) => {
-    if (setting.type === "boolean") {
-      return (
-        <Select
-          width={10}
-          options={[
-            { value: "1", label: "Yes" },
-            { value: "0", label: "No" },
-          ]}
-          onChange={(v) => onValueUpdate(setting.setting, v.value ?? "")}
-          value={setting.value ?? "0"}
-        ></Select>
-      );
-    } else if (setting.type === "textarea") {
-      return (
-        <Input
-          name={setting.setting}
-          width={80}
-          value={setting.value ?? ""}
-          onChange={(e) =>
-            onValueUpdate(setting.setting, e.currentTarget.value)
-          }
-          aria-label={setting.setting}
-        />
-      );
-    } else if (setting.type === "number") {
-      return (
-        <Input
-          name={setting.setting}
-          width={20}
-          value={setting.value ?? ""}
-          onChange={(e) =>
-            onValueUpdate(setting.setting, e.currentTarget.value)
-          }
-          aria-label={setting.setting}
-        />
-      );
-    } else {
-      return (
-        <Input
-          name={setting.setting}
-          width={40}
-          value={setting.value ?? ""}
-          onChange={(e) =>
-            onValueUpdate(setting.setting, e.currentTarget.value)
-          }
-          aria-label={setting.setting}
-        />
-      );
+  const settingInput = (setting: SettingRow) => {
+    switch (setting.type) {
+      case "boolean":
+        return (
+          <Select
+            width={10}
+            options={[
+              { value: "1", label: "Yes" },
+              { value: "0", label: "No" },
+            ]}
+            onChange={(v) => onValueUpdate(setting.setting, v.value ?? "")}
+            value={setting.value ?? "0"}
+          ></Select>
+        );
+      case "textarea":
+        return (
+          <Input
+            name={setting.setting}
+            width={80}
+            value={setting.value ?? ""}
+            onChange={(e) =>
+              onValueUpdate(setting.setting, e.currentTarget.value)
+            }
+            aria-label={setting.setting}
+          />
+        );
+      case "number":
+        return (
+          <Input
+            name={setting.setting}
+            width={20}
+            value={setting.value ?? ""}
+            onChange={(e) =>
+              onValueUpdate(setting.setting, e.currentTarget.value)
+            }
+            aria-label={setting.setting}
+          />
+        );
+      case "text":
+      case "duration":
+      case "string":
+      // A saved setting this plugin version does not define.
+      case undefined:
+        return (
+          <Input
+            name={setting.setting}
+            width={40}
+            value={setting.value ?? ""}
+            onChange={(e) =>
+              onValueUpdate(setting.setting, e.currentTarget.value)
+            }
+            aria-label={setting.setting}
+          />
+        );
+      default: {
+        const unhandled: never = setting.type;
+        return unhandled;
+      }
     }
   };
 
