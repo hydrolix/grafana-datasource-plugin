@@ -79,10 +79,6 @@ export interface QuerySetting {
   value: string;
 }
 
-/**
- * A query setting this plugin knows, as listed in `labels.ts`
- * (`components.querySettings.values`).
- */
 interface QuerySettingBase {
   setting: string;
   description: string;
@@ -109,6 +105,10 @@ interface DurationQuerySetting extends QuerySettingBase {
   default?: string;
 }
 
+/**
+ * A query setting this plugin knows, as listed in `labels.ts`
+ * (`components.querySettings.values`).
+ */
 export type QuerySettingDefinition =
   | NumberQuerySetting
   | BooleanQuerySetting
