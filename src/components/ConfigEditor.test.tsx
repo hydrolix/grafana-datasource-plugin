@@ -382,6 +382,46 @@ describe("ConfigEditor", () => {
       );
     });
 
+    it.each([
+      ["5", "value cannot be less than 10000"],
+      ["0", undefined],
+      ["20000", undefined],
+    ])(
+      "checks hdx_query_max_result_bytes = %p against its minimum",
+      (value, error) => {
+        render(
+          <ConfigEditor
+            {...getDefaultProps({
+              querySettings: [{ setting: "hdx_query_max_result_bytes", value }],
+            })}
+          />
+        );
+        expandAdditionalSettings();
+        expect(
+          screen.getByLabelText("hdx_query_max_result_bytes")
+        ).toHaveAttribute("min", "10000");
+        if (error) {
+          expect(screen.getByRole("alert")).toHaveTextContent(error);
+        } else {
+          expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+        }
+      }
+    );
+
+    it("renders a textarea setting as a textarea", () => {
+      render(
+        <ConfigEditor
+          {...getDefaultProps({
+            querySettings: [{ setting: "hdx_query_admin_comment", value: "x" }],
+          })}
+        />
+      );
+      expandAdditionalSettings();
+      expect(screen.getByLabelText("hdx_query_admin_comment").tagName).toBe(
+        "TEXTAREA"
+      );
+    });
+
     it("does not mark an unknown setting named like an Object.prototype member invalid", () => {
       render(
         <ConfigEditor

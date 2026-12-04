@@ -27,6 +27,7 @@ import {
   HdxSecureJsonData,
   Protocol,
   QuerySetting,
+  QuerySettingDefinition,
 } from "../types";
 import allLabels from "labels";
 import defaultConfigs, { resolveExposeErrors } from "defaultConfigs";
@@ -42,9 +43,6 @@ export interface Props
     HdxDataSourceOptions,
     HdxSecureJsonData
   > {}
-
-type QuerySettingDefinition =
-  (typeof allLabels.components.querySettings.values)[number];
 
 // A name that is itself an object cannot be a row's label, and the backend
 // rejects it like an entry that is not an object.
@@ -141,7 +139,7 @@ export function ConfigEditor(props: Props) {
       const option = querySettingDefinitions.get(querySettings.setting);
 
       const type = option?.type;
-      const min = option?.min;
+      const min = option?.type === "number" ? option.min : undefined;
       if (
         type &&
         ["number", "text", "duration"].includes(type) &&
@@ -300,7 +298,7 @@ export function ConfigEditor(props: Props) {
       ...storedSettings,
       {
         setting,
-        value: getDefaultValue(definition?.default, definition?.type ?? ""),
+        value: getDefaultValue(definition?.default, definition?.type),
       },
     ]);
   };
@@ -402,50 +400,61 @@ export function ConfigEditor(props: Props) {
   };
   const settingInput = (key: string, value: string, index: number) => {
     const definition = querySettingDefinitions.get(key);
-    let type = definition?.type;
-    if (type === "boolean") {
-      return (
-        <Select
-          width={80}
-          options={[
-            { value: "yes", label: "Yes" },
-            { value: "no", label: "No" },
-          ]}
-          onChange={(v) =>
-            onQuerySettingsChange(index)(v.value === "yes" ? "1" : "0")
-          }
-          value={isBooleanSettingOn(value) ? "yes" : "no"}
-        ></Select>
-      );
-    } else if (type === "textarea") {
-      return (
-        <div style={{ width: "45.8em" }}>
-          <TextArea
+    switch (definition?.type) {
+      case "boolean":
+        return (
+          <Select
+            width={80}
+            options={[
+              { value: "yes", label: "Yes" },
+              { value: "no", label: "No" },
+            ]}
+            onChange={(v) =>
+              onQuerySettingsChange(index)(v.value === "yes" ? "1" : "0")
+            }
+            value={isBooleanSettingOn(value) ? "yes" : "no"}
+          ></Select>
+        );
+      case "textarea":
+        return (
+          <div style={{ width: "45.8em" }}>
+            <TextArea
+              name={key}
+              cols={40}
+              rows={2}
+              value={value ?? ""}
+              onChange={(e) =>
+                onQuerySettingsChange(index)(e.currentTarget.value)
+              }
+              onBlur={onQuerySettingBlur(index)}
+              label={key}
+              aria-label={key}
+            />
+          </div>
+        );
+      case "number":
+      case "text":
+      case "duration":
+      // A saved setting this plugin version does not define.
+      case undefined:
+        return (
+          <Input
             name={key}
-            cols={40}
-            rows={2}
+            width={80}
             value={value ?? ""}
-            onChange={(e) => onQuerySettingsChange(index)(e.currentTarget.value)}
+            min={definition?.type === "number" ? definition.min : undefined}
+            onChange={(e) =>
+              onQuerySettingsChange(index)(e.currentTarget.value)
+            }
             onBlur={onQuerySettingBlur(index)}
             label={key}
             aria-label={key}
           />
-        </div>
-      );
-    } else {
-      return (
-        <Input
-          name={key}
-          width={80}
-          value={value ?? ""}
-          //type={querySettingDefinitions[key].type}
-          min={definition?.min}
-          onChange={(e) => onQuerySettingsChange(index)(e.currentTarget.value)}
-          onBlur={onQuerySettingBlur(index)}
-          label={key}
-          aria-label={key}
-        />
-      );
+        );
+      default: {
+        const unhandled: never = definition;
+        return unhandled;
+      }
     }
   };
 
