@@ -37,4 +37,4 @@
 - [x] 4.2 Dev stack on the rebuilt backend: health check and query messages for refused, unresolved, timed out, TLS, wrong password, redirect and a non-cluster HTTP service; original errors present in the Grafana log
 - [x] 4.3 E2E spec passes in PR CI
 - [x] 4.4 The Go gates of 4.1 pass on the new clickhouse-go pin; `npm run typecheck`, `npm run lint`, `npm run test:ci` pass
-- [ ] 4.5 E2E passes in PR CI with 3.4
+- [x] 4.5 E2E passes in PR CI with 3.4
