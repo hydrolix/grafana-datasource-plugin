@@ -503,7 +503,12 @@ export class DataSource extends DataSourceWithBackend<
       filters
     );
     let values: string[] = this.getValuesFromResponse(response);
-    return { key: column, val: values.map((v) => `${column}['${v}']`) };
+    return {
+      key: column,
+      val: values.map(
+        (v) => `${column}['${v.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}']`
+      ),
+    };
   }
 
   async getInterpolatedQuery(
