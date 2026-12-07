@@ -145,11 +145,14 @@ describe("QuerySettings", () => {
     expect(separators.length).toBeGreaterThan(0);
   });
 
-  it("renders a saved setting named like an Object.prototype member as a text input", async () => {
-    setup([{ setting: "constructor", value: "x" }]);
-    await expand();
-    expect(screen.getByLabelText("constructor")).toHaveValue("x");
-  });
+  it.each(["constructor", "toString", "__proto__"])(
+    "renders a saved setting named %s as a text input",
+    async (settingName) => {
+      setup([{ setting: settingName, value: "x" }]);
+      await expand();
+      expect(screen.getByLabelText(settingName)).toHaveValue("x");
+    }
+  );
 
   // Pre-fill behaviour (`defaultValueFor`) is unit-tested directly in
   // `src/queryCommentDefault.test.ts`. The end-to-end "pick from dropdown →

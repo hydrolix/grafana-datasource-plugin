@@ -439,23 +439,28 @@ describe("ConfigEditor", () => {
       );
     });
 
-    it("does not mark an unknown setting named like an Object.prototype member invalid", () => {
-      render(
-        <ConfigEditor
-          {...getDefaultProps({
-            querySettings: [{ setting: "constructor", value: "1" }],
-          })}
-        />
-      );
-      expandAdditionalSettings();
-      expect(screen.getByLabelText("constructor", { selector: "input" })).toHaveValue(
-        "1"
-      );
-      expect(
-        screen.getByText(querySettingsLabels.unknownSettingWarning)
-      ).toBeInTheDocument();
-      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    });
+    it.each(["constructor", "toString", "__proto__"])(
+      "does not mark an unknown setting named %s invalid",
+      (settingName) => {
+        render(
+          <ConfigEditor
+            {...getDefaultProps({
+              querySettings: [{ setting: settingName, value: "1" }],
+            })}
+          />
+        );
+        expandAdditionalSettings();
+        expect(
+          screen.getByLabelText(settingName, { selector: "input" })
+        ).toHaveValue("1");
+        // A known setting's label gets the required marker.
+        expect(screen.queryByText(`${settingName} *`)).not.toBeInTheDocument();
+        expect(
+          screen.getByText(querySettingsLabels.unknownSettingWarning)
+        ).toBeInTheDocument();
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      }
+    );
 
     it.each([
       ["1", "Yes"],
