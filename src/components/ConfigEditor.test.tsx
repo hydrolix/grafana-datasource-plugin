@@ -453,8 +453,8 @@ describe("ConfigEditor", () => {
         expect(
           screen.getByLabelText(settingName, { selector: "input" })
         ).toHaveValue("1");
-        // A known setting's label gets the required marker.
-        expect(screen.queryByText(`${settingName} *`)).not.toBeInTheDocument();
+        // Exact match: a known setting's label gets the required marker (" *").
+        expect(screen.getByText(settingName)).toBeInTheDocument();
         expect(
           screen.getByText(querySettingsLabels.unknownSettingWarning)
         ).toBeInTheDocument();
