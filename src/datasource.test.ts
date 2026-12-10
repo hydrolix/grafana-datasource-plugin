@@ -17,6 +17,7 @@ import {
   splitTableName,
 } from "./datasource";
 import {
+  AD_HOC_KEYS_TTL_MS,
   AD_HOC_PRELOAD_LOOKBACK_SECONDS,
   AD_HOC_PRELOAD_ROUND_INTERVAL,
 } from "./constants";
@@ -682,6 +683,55 @@ describe("HdxDataSource", () => {
         );
       }
     );
+  });
+
+  // A naming profile publishes `userAgent` while the dashboard is open. The
+  // value dropdown checks the key against the key list, so the new name must
+  // pass that check once the list has expired, without a page reload.
+  describe("ad hoc values for a name published while the page is open", () => {
+    let queryMock: jest.Mock | undefined;
+    let now: jest.SpyInstance<number, []> | undefined;
+    afterEach(() => {
+      queryMock?.mockReturnValue(of({ data: [] }));
+      now?.mockRestore();
+    });
+
+    const describeResponse = (names: string[]) =>
+      of({
+        data: [
+          toDataFrame({
+            fields: [
+              { values: names },
+              { values: names.map(() => "String") },
+              { values: names.map(() => "") },
+              { values: names.map(() => "") },
+            ],
+          }),
+        ],
+      });
+
+    it("offers values for it once the key list's TTL has passed", async () => {
+      now = jest.spyOn(performance, "now").mockReturnValue(1_000);
+      const mock = setupDataSourceMock({ variables: [adHocTableVariable] });
+      queryMock = mock.queryMock;
+      jest
+        .spyOn(mock.datasource.metadataProvider, "primaryKey")
+        .mockResolvedValue("ts");
+      let names = ["UA"];
+      mock.queryMock.mockImplementation((request) =>
+        request.targets[0].rawSql.startsWith("DESCRIBE")
+          ? describeResponse(names)
+          : of({ data: [toDataFrame({ fields: [{ values: ["Mozilla"] }] })] })
+      );
+      const values = () =>
+        mock.datasource.getTagValues({ key: "userAgent", filters: [] });
+
+      expect(await values()).toEqual([]);
+
+      names = ["UA", "userAgent"];
+      now.mockReturnValue(1_000 + AD_HOC_KEYS_TTL_MS);
+      expect(await values()).toEqual([{ text: "Mozilla", value: "Mozilla" }]);
+    });
   });
 
   it("should process error", async () => {

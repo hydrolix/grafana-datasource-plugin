@@ -45,7 +45,7 @@
       late response does not replace a newer one, the clock is monotonic.
       The backend key map is per user, simultaneous misses share one schema
       query, and a failed re-read fails the macro.
-- [ ] 5.2 Browser: `tableKeys` stores the in-flight promise (shared by
+- [x] 5.2 Browser: `tableKeys` stores the in-flight promise (shared by
       simultaneous requests, dropped on failure, not overwritten by a late
       response) and measures age with `performance.now()`. Jest: the new
       scenarios, `getTagValues` after the TTL; no assertion that an old list is
