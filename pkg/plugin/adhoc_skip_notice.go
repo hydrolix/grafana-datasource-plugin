@@ -2,8 +2,14 @@ package plugin
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
+
+	"github.com/grafana/grafana-plugin-sdk-go/backend"
+	"github.com/grafana/grafana-plugin-sdk-go/data"
 )
 
 // Grafana sends every dashboard filter to every panel, and $__adHocFilter
@@ -112,4 +118,63 @@ func (r *filterRecord) missing(key, table string) {
 	q := r.s.query(r.refID)
 	q.missing[key] = struct{}{}
 	q.table = table
+}
+
+// attachNotices adds one warning to each query in resp that reported keys.
+// Grafana's panel header keeps one notice per severity, so a query's keys share
+// one notice, on its first frame. A query that failed gets none: its error is
+// what the panel shows.
+func (s *skippedFilters) attachNotices(resp *backend.QueryDataResponse) {
+	if resp == nil {
+		return
+	}
+	for refID, res := range resp.Responses {
+		if res.Error != nil {
+			continue
+		}
+		keys, table := s.report(refID)
+		if len(keys) == 0 {
+			continue
+		}
+		if len(res.Frames) == 0 {
+			// A time series query with no rows returns no frames at all.
+			frame := data.NewFrame("")
+			frame.RefID = refID
+			res.Frames = data.Frames{frame}
+		}
+		first := res.Frames[0]
+		if first.Meta == nil {
+			first.Meta = &data.FrameMeta{}
+		}
+		first.Meta.Notices = append(first.Meta.Notices, skipNotice(keys, table))
+		resp.Responses[refID] = res
+	}
+}
+
+// skipNoticeMaxKeys caps the keys a notice names; the rest are counted.
+const skipNoticeMaxKeys = 5
+
+// skipNotice says which filters applied nowhere. It names keys only: filter
+// values are what the user typed, and the panel does not need them echoed.
+func skipNotice(keys []string, table string) data.Notice {
+	named := keys
+	if len(named) > skipNoticeMaxKeys {
+		named = named[:skipNoticeMaxKeys]
+	}
+	quoted := make([]string, len(named))
+	for i, key := range named {
+		quoted[i] = strconv.Quote(key)
+	}
+	list := strings.Join(quoted, ", ")
+	if rest := len(keys) - len(named); rest > 0 {
+		list += fmt.Sprintf(" and %d more", rest)
+	}
+
+	text := fmt.Sprintf("Ad hoc filter %s was not applied: %s has no such column. "+
+		"It may have been removed or renamed, or added after the plugin last read the table's columns.", list, table)
+	if len(keys) > 1 {
+		text = fmt.Sprintf("Ad hoc filters %s were not applied: %s has no such columns. "+
+			"They may have been removed or renamed, or added after the plugin last read the table's columns.", list, table)
+	}
+	return data.Notice{Severity: data.NoticeSeverityWarning, Text: text, Inspect: data.InspectTypeMeta}
 }
