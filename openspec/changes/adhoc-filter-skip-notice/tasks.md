@@ -8,9 +8,9 @@
 
 ## 2. Skip recorder
 
-- [ ] 2.1 New file `pkg/plugin/adhoc_skip_notice.go`: a mutex-guarded recorder of applied keys and reportable keys per refID, plus context helpers for the recorder and the refID. Recording with no recorder or no refID on the context does nothing.
-- [ ] 2.2 `Hydrolix.MutateQuery` (`pkg/plugin/driver.go`): put `req.RefID` on the per-query context it returns.
-- [ ] 2.3 Go tests: recording from several goroutines under `-race`; recording with no recorder or no refID does not panic and records nothing; `MutateQuery` puts the refID on the context.
+- [x] 2.1 New file `pkg/plugin/adhoc_skip_notice.go`: a mutex-guarded recorder of applied keys and reportable keys per refID, plus context helpers for the recorder and the refID. Recording with no recorder or no refID on the context does nothing.
+- [x] 2.2 `Hydrolix.MutateQuery` (`pkg/plugin/driver.go`): put `req.RefID` on the per-query context it returns.
+- [x] 2.3 Go tests: recording from several goroutines under `-race`; recording with no recorder or no refID does not panic and records nothing; `MutateQuery` puts the refID on the context.
 
 ## 3. Macro
 
