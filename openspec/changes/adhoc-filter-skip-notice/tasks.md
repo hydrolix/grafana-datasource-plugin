@@ -33,14 +33,14 @@
 
 ## 4. Wrapper `QueryData` and notices
 
-- [ ] 4.1 `HdxSqlDatasource.QueryData` (`pkg/plugin/hdx_sqlds.go`): create a recorder per call, call the embedded `QueryData` once with the request unchanged, then attach notices per refID. Update the struct's doc comment, which says `QueryData` is promoted.
-- [ ] 4.2 Notice building:
+- [x] 4.1 `HdxSqlDatasource.QueryData` (`pkg/plugin/hdx_sqlds.go`): create a recorder per call, call the embedded `QueryData` once with the request unchanged, then attach notices per refID. Update the struct's doc comment, which says `QueryData` is promoted.
+- [x] 4.2 Notice building:
       - one `warning` notice per refID, inspect type `meta`;
       - only keys no macro in the query applied;
       - the text names at most five keys plus a count of the rest, the ad hoc table, and the possible causes, and never filter values;
       - append it to the first frame's `Meta` (creating `Meta` if nil), or to one new empty frame when there are none;
       - skip responses that carry an error.
-- [ ] 4.3 Go tests:
+- [x] 4.3 Go tests:
       - two concurrent queries, where the notice lands only on the query that reported;
       - a key applied by one macro and skipped by another in the same query is not reported;
       - several keys share one notice, and seven keys show five plus "2 more";
