@@ -57,7 +57,8 @@
       - A panel on that table with a filter whose key the table lacks shows a warning icon in its header. Hovering it shows the key and the table.
       - A panel on a second table, with a filter on a column only the ad hoc table has, shows no icon.
       - Both panels' row counts match the unfiltered counts, so the SQL is unchanged.
-      - Use preset filters in the dashboard JSON, so the test does not depend on how long column maps are reused.
+      - Use preset filters in the dashboard JSON for these two cases, so they do not depend on how long column maps are reused.
+      - A third case drops an ALIAS column with the dashboard open: the filter applies, then, once the backend's key map is read again (up to a minute), it is left out and the panel warns. This is the removal case #287's design names.
 - [x] 5.2 Find the panel-header notice locator with the `e2e-dev` skill, and run the new spec locally once before relying on PR CI.
 
 ## 6. Docs, gates and archive
