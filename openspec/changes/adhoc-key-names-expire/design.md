@@ -68,8 +68,20 @@ when a name is published. Shortening it is outside this change.
   and show the same error. Proving signal: the scenes error text in the
   dropdown, and the failed DESCRIBE in the Grafana server log.
 - [More DESCRIBE traffic] → At most one per table per minute per dropdown user,
-  and one per (identity, table) per minute while filtered panels refresh, times
-  the number of panels whose queries miss at the same moment (misses are not
-  coalesced; before this change that burst happened once per instance). Proving
-  signal: `MetadataProvider: keys cache miss` debug lines in the Grafana server
-  log, and DESCRIBE entries in the cluster's query log.
+  and one per (identity, table) per minute while filtered panels refresh.
+  Simultaneous misses share one DESCRIBE on each side: the browser keeps the
+  in-flight request, and the backend runs `GetKeys` misses through
+  singleflight keyed on the per-user cache key, detached from any one caller's
+  cancellation (as `pkg/plugin/exchange` does). Proving signal: Jest and Go
+  tests that fire simultaneous requests and count one DESCRIBE;
+  `MetadataProvider: keys cache miss` debug lines in the Grafana server log,
+  and DESCRIBE entries in the cluster's query log.
+- [A name removed or renamed on the table stops filtering within a minute,
+  with no error: the map no longer lists it and `$__adHocFilter` leaves the
+  filter out, while the filter chip still shows it. Before this change a busy
+  dashboard's map never refreshed, so the query named the missing column and
+  failed with an error.] → Leaving out a filter whose column a table lacks is
+  intended for dashboards whose panels read several tables. Reporting it on
+  the panel is the follow-up OpenSpec change `adhoc-filter-skip-notice` (#316).
+  Proving signal: that change's e2e drops a column and checks the panel's
+  warning.

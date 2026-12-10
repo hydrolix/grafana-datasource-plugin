@@ -12,7 +12,7 @@ and saved with **Save & test**.
 The plugin keeps two copies of a table's column names, and neither notices a new
 name:
 
-- **The key list in the browser** is cached on the DataSource instance with no
+- **The key list in the browser** is kept on the DataSource instance with no
   expiry. Grafana keeps that instance until the page reloads or the datasource is
   saved, so a long-lived tab never sees a new name.
 - **The column-type map in the backend**, which decides which ad hoc filters
@@ -33,6 +33,8 @@ dashboard cannot be expected to know about it.
   DESCRIBE that produced it; reading it no longer extends it.
 - The primary-key cache, the editor's autocomplete lookups and the connection
   cache are unchanged.
+- Simultaneous requests for the same table share one DESCRIBE, in the browser
+  and in the backend.
 - No new setting, no UI change, not breaking.
 - Unit coverage on both sides (Jest and Go); Playwright e2e for the key list.
 

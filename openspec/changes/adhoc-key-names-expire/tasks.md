@@ -35,4 +35,23 @@
 - [x] 4.1 README, ad hoc filters: new names appear within a minute.
 - [x] 4.2 The `hdx-adhoc-filter-macro-secure` delta carries the keyless-table
       content of `adhoc-filters-without-primary-key`, which modifies the same
-      requirement under its old name; that change is archived first.
+      requirement under its old name; that change is archived first (#318).
+
+## 5. Review follow-ups
+
+- [x] 5.1 Specs: the browser key list states only the upper bound (no
+      requirement that an old list is served) and says "already-fetched";
+      simultaneous requests share one DESCRIBE, a failed one is not kept, a
+      late response does not replace a newer one, the clock is monotonic.
+      The backend key map is per user, simultaneous misses share one schema
+      query, and a failed re-read fails the macro.
+- [ ] 5.2 Browser: `tableKeys` stores the in-flight promise (shared by
+      simultaneous requests, dropped on failure, not overwritten by a late
+      response) and measures age with `performance.now()`. Jest: the new
+      scenarios, `getTagValues` after the TTL; no assertion that an old list is
+      served.
+- [ ] 5.3 Backend: singleflight in `GetKeys` keyed on the per-user cache key,
+      detached from any one caller's cancellation. Go: simultaneous misses, a
+      cancelled caller, a failed re-read after expiry, two users.
+- [ ] 5.4 Docs: removed or renamed names in Risks and the README. E2E: drop
+      the step that expects the old list within the minute.
