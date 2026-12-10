@@ -50,7 +50,7 @@
       response) and measures age with `performance.now()`. Jest: the new
       scenarios, `getTagValues` after the TTL; no assertion that an old list is
       served.
-- [ ] 5.3 Backend: singleflight in `GetKeys` keyed on the per-user cache key,
+- [x] 5.3 Backend: singleflight in `GetKeys` keyed on the per-user cache key,
       detached from any one caller's cancellation. Go: simultaneous misses, a
       cancelled caller, a failed re-read after expiry, two users.
 - [ ] 5.4 Docs: removed or renamed names in Risks and the README. E2E: drop
