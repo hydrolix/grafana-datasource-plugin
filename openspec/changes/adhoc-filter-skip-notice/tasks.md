@@ -53,15 +53,15 @@
 
 ## 5. E2E
 
-- [ ] 5.1 Playwright spec `tests/adHocSkipNotice.spec.ts`. The test creates its own tables; the dashboard's ad hoc table variable points at one of them.
+- [x] 5.1 Playwright spec `tests/adHocSkipNotice.spec.ts`. The test creates its own tables; the dashboard's ad hoc table variable points at one of them.
       - A panel on that table with a filter whose key the table lacks shows a warning icon in its header. Hovering it shows the key and the table.
       - A panel on a second table, with a filter on a column only the ad hoc table has, shows no icon.
       - Both panels' row counts match the unfiltered counts, so the SQL is unchanged.
       - Use preset filters in the dashboard JSON, so the test does not depend on how long column maps are reused.
-- [ ] 5.2 Find the panel-header notice locator with the `e2e-dev` skill, and run the new spec locally once before relying on PR CI.
+- [x] 5.2 Find the panel-header notice locator with the `e2e-dev` skill, and run the new spec locally once before relying on PR CI.
 
 ## 6. Docs, gates and archive
 
-- [ ] 6.1 README, "Ad hoc filters": describe the warning, when it appears, and that filters skipped by design on dashboards that read several tables stay silent.
-- [ ] 6.2 Quality gates: `npm run typecheck`, `npm run lint`, `npm run test:ci` (non-zero count), `go vet ./...`, `golangci-lint run`, `go test -race ./...`, and a clean `npm run build`.
-- [ ] 6.3 Archive `connection-error-messages` before this change: both modify the `hdx-sqlds-wrapper` requirement, and this delta carries its `CheckHealth` text.
+- [x] 6.1 README, "Ad hoc filters": describe the warning, when it appears, and that filters skipped by design on dashboards that read several tables stay silent.
+- [x] 6.2 Quality gates: `npm run typecheck`, `npm run lint`, `npm run test:ci` (non-zero count), `go vet ./...`, `golangci-lint run`, `go test -race ./...`, and a clean `npm run build`.
+- [ ] 6.3 Archive `connection-error-messages` before this change (#318 does; tick once it merges): both modify the `hdx-sqlds-wrapper` requirement, and this delta carries its `CheckHealth` text.
