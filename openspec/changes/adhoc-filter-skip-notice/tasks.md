@@ -14,13 +14,13 @@
 
 ## 3. Macro
 
-- [ ] 3.1 `AdHocFilterMacro` (`pkg/plugin/macros_adhoc.go`): record every key it applies. For a key it leaves out, check the ad hoc table:
+- [x] 3.1 `AdHocFilterMacro` (`pkg/plugin/macros_adhoc.go`): record every key it applies. For a key it leaves out, check the ad hoc table:
       - use `adHocTable` only when it matches `explicitCTEArg`;
       - use the macro's own map when its table string equals `adHocTable`, otherwise call `GetKeys` with the query's context and headers;
       - record the key as reportable when the ad hoc table lacks it;
       - when the lookup fails, log at debug level and record nothing.
       The returned SQL does not change.
-- [ ] 3.2 Go tests:
+- [x] 3.2 Go tests:
       - a removed name is recorded as reportable;
       - a key on the ad hoc table but not the macro's table is not;
       - an invalid or missing `adHocTable` issues no lookup;
