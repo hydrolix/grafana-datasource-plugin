@@ -33,9 +33,14 @@
 
 - **Feature**: New datasource option "Ad hoc filter keys prefer aliases" (additional settings, off by default). When on,
   the ad hoc filter key picker hides a physical column that has a same-type identity alias (`client_ip String ALIAS
-  cliIP`) and offers the alias alone, so dashboards can present canonical names (CFB-4004). Computed, type-changing and
-  chained aliases stay visible, Map columns keep their key enumeration, and an existing filter on a hidden column still
-  loads values. See `docs/adhoc-keys-prefer-aliases.md`
+  cliIP`) and offers the alias alone, so dashboards can present canonical names (CFB-4004). Type-changing and chained
+  aliases hide nothing, Map columns keep their key enumeration, and an existing filter on a hidden column still loads
+  values. See `docs/adhoc-keys-prefer-aliases.md`
+- **Breaking**: An ad hoc filter no longer offers a computed `ALIAS` column as a key, with or without the option above
+  (CFB-4004). Up to 0.13.2 the plugin listed an alias whose expression contained exactly one backticked column name,
+  such as ``lower(`UA`)``, and gave it that inner column's type. Only an alias whose whole expression is one column name
+  is a key now. An existing filter on such a column gets no value suggestions, but saved filters still execute: the
+  backend's ad hoc filter reads its own `DESCRIBE`
 - **Fix**: An identity alias whose DESCRIBE expression is a bare column name (not backtick-quoted) was dropped from the
   ad hoc filter keys; it is now listed like a backtick-quoted one
 - **Fix**: The query editor's validation bar warned about an unfiltered primary key on Hydrolix summary tables when the
