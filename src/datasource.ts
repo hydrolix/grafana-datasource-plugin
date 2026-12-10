@@ -58,7 +58,7 @@ import {
 import { replace } from "./syntheticVariables";
 import { applyConditionalAll } from "./macros/macrosApplier";
 import { ErrorExposer } from "./errors/errorExposer";
-import defaultConfigs from "./defaultConfigs";
+import { resolveExposeErrors } from "./defaultConfigs";
 import {
   getDefaultQuery,
   isAnnotationRequest,
@@ -135,8 +135,7 @@ export class DataSource extends DataSourceWithBackend<
     this.errorExposer = new ErrorExposer(
       this.beautifier,
       this.templateSrv,
-      this.instanceSettings.jsonData?.exposeErrors ||
-        defaultConfigs.exposeErrors
+      resolveExposeErrors(this.instanceSettings.jsonData?.exposeErrors)
     );
     this.annotations = { prepareQuery, getDefaultQuery };
   }
@@ -252,12 +251,14 @@ export class DataSource extends DataSourceWithBackend<
     const accumulator: { [v: string]: string } = {};
     return {
       addSettings: (querySettings: QuerySetting[]) =>
-        querySettings &&
+        // Anything that is not an array has no entries to merge.
+        Array.isArray(querySettings) &&
         querySettings
-          .filter((s) => s.setting)
+          .filter((s) => s?.setting)
           .reduce((acc: { [key: string]: any }, s) => {
             acc[s.setting] = replace(
-              this.templateSrv.replace(`${s.value}`),
+              // A missing value is an empty one, which the backend leaves out.
+              this.templateSrv.replace(`${s.value ?? ""}`),
               vars
             );
             return acc;

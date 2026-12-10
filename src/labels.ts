@@ -189,9 +189,14 @@ export default {
         },
       },
     },
+    // When adding, removing or renaming a setting in `values`, update the list of supported query settings
+    // under "Query Settings subsection" in README.md.
     querySettings: {
       testId: "data-testid hdx_querySettings",
       label: "Query Settings",
+      unknownSettingWarning:
+        "This plugin version does not know this setting. It is sent to Hydrolix as-is.",
+      removeLabel: (setting: string) => `Remove ${setting}`,
       values: [
         {
           setting: "hdx_query_max_rows",
