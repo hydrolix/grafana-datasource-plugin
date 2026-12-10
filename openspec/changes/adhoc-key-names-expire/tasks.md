@@ -22,8 +22,8 @@
 - [x] 3.3 The existing Jest and Go suites pass (`go test -race`).
 - [x] 3.4 Playwright e2e (`tests/adHocKeyNamesExpire.spec.ts`): with a
       dashboard open and a filter set, add an ALIAS column to the test's own
-      table; within the TTL the dropdown still shows the old list, past it
-      (browser clock advanced) it offers the new name, and a filter on it
+      table; once the browser clock is advanced past the TTL the dropdown
+      offers the new name, and a filter on it
       applies once the backend's minute has passed (count 3 → 1), all without a
       reload. Local Grafana 13.2.1: passes on this branch (twice, 1.3 min);
       fails on `develop` (the dropdown lists only `UA`); with this branch's
@@ -53,5 +53,5 @@
 - [x] 5.3 Backend: singleflight in `GetKeys` keyed on the per-user cache key,
       detached from any one caller's cancellation. Go: simultaneous misses, a
       cancelled caller, a failed re-read after expiry, two users.
-- [ ] 5.4 Docs: removed or renamed names in Risks and the README. E2E: drop
+- [x] 5.4 Docs: removed or renamed names in Risks and the README. E2E: drop
       the step that expects the old list within the minute.

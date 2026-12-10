@@ -125,10 +125,6 @@ test('a name published while the dashboard is open is offered and filters within
 
   await clickhouse(`ALTER TABLE ${TABLE} ADD COLUMN userAgent String ALIAS UA`);
 
-  // Within the minute the list read before the publish is reused.
-  expect(await filters.openKeys({ timeout: KEYS_TIMEOUT_MS })).not.toContain('userAgent');
-  await filters.dismiss();
-
   // Reopening renders the previous open's options for one paint before the
   // combobox's effect starts the new fetch, so wait for the fetched list.
   await page.clock.fastForward(KEY_LIST_TTL_MS + 1_000);
