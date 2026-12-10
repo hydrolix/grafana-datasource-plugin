@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Ad-hoc key discovery resolves identity aliases in both DESCRIBE spellings
-The metadata provider's ad-hoc key parsing SHALL resolve an `ALIAS` column's target from `default_expression` whether the expression is backtick-wrapped (`` `cliIP` ``) or bare (`cliIP`). An alias whose target is an existing column SHALL take that column's type. An alias whose whole expression is not a column name (a computed alias) SHALL be excluded in either spelling. This includes a computed alias whose expression contains a backticked column (``lower(`cliIP`)``), which the previous parser listed under the inner column's type.
+The metadata provider's ad-hoc key parsing SHALL resolve an `ALIAS` column's target from `default_expression` whether the expression is backtick-wrapped (`` `cliIP` ``) or bare (`cliIP`). An alias whose target is an existing column SHALL take that column's type. An alias whose whole expression is not a column name (a computed alias) SHALL be excluded in either spelling. This includes a computed alias whose expression contains a backticked column (``lower(`cliIP`)``).
 
 #### Scenario: Bare identity alias is listed with its target's type
 - **WHEN** DESCRIBE returns `cliIP String` and `client_ip String ALIAS` with expression `cliIP`
@@ -62,7 +62,7 @@ When the datasource option `adHocKeysPreferAliases` is `true`, `getTagKeys` SHAL
 
 #### Scenario: Option off hides nothing
 - **WHEN** the option is absent
-- **THEN** `getTagKeys` returns every key of the parsed key list, in DESCRIBE order, including both an identity alias and its base
+- **THEN** `getTagKeys` returns every non-Map key of the parsed key list, in DESCRIBE order, including both an identity alias and its base, with each Map column replaced by its enumerated keys
 
 ### Requirement: The option is exposed as a switch in the datasource config editor
 The datasource configuration editor SHALL show an "Ad hoc filter keys prefer aliases" switch in the additional settings section, next to the ad-hoc table variable. The switch SHALL reflect `jsonData.adHocKeysPreferAliases`, SHALL be off for a datasource that has never set it, and toggling it SHALL write the boolean to `jsonData` without touching other options.

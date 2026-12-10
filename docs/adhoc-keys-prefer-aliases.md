@@ -18,14 +18,17 @@ Other `ALIAS` columns are handled the same with the option on or off:
 
 - A computed alias, whose expression is anything other than one column name
   (`lower(cliIP)`, ``lower(`cliIP`)``, ``countMerge(`count()`)``), is not an
-  ad-hoc filter key and gets no value suggestions. Before 0.14.0 the plugin
-  listed one whose expression contained a backticked column, under that
-  column's type; it no longer does. A saved filter on such a column still
-  executes, because the backend's ad-hoc filter reads its own `DESCRIBE`.
+  ad-hoc filter key and gets no value suggestions. Before 0.13.3 the plugin
+  listed one whose expression contained exactly one backticked column name,
+  under that column's type; it no longer does. A saved filter on such a
+  column still executes, because the backend's ad-hoc filter reads its own
+  `DESCRIBE`.
 - An alias of a missing column is not listed.
 - A type-changing alias (`IPv4 ALIAS cliIP` over a `String`) and an
-  alias-to-alias chain are listed when the column they name has a supported
-  type, but they collapse nothing: that column stays listed as well.
+  alias-to-alias chain are listed under the type of the column they name,
+  when that type is supported. They hide nothing themselves: whether the
+  column they name is listed depends only on that column's own definition
+  and its identity aliases.
 
 If several identity aliases target one base, all of the aliases remain; the
 policy does not rank them.
@@ -50,12 +53,12 @@ editor's schema browser and query-variable results are unchanged.
 The option does not change query-variable results, and there is no documented
 field-choice recipe for Hydrolix. A dashboard variable that offers column names
 for use in panel SQL (`SELECT $field, count() ... GROUP BY $field`) is usually a
-Query variable over `system.columns`. Hydrolix lists `ALIAS` columns in
-`DESCRIBE` only, not in `system.columns` (see `QueryAliases` in
-`pkg/plugin/metadata.go`). A `system.columns` query on Hydrolix therefore cannot
-offer the aliases, and cannot tell which base an alias stands for. A
-field-choice variable that reads `DESCRIBE` is deferred until a dashboard needs
-it.
+Query variable over `system.columns`. For a Hydrolix summary table,
+`system.columns` does not list the `ALIAS` columns; only `DESCRIBE` does (see
+`QueryAliases` in `pkg/plugin/metadata.go`). A `system.columns` query therefore
+cannot offer a summary table's aliases, and cannot tell which base one stands
+for. A field-choice variable that reads `DESCRIBE` is deferred until a dashboard
+needs it.
 
 ## What never changes
 

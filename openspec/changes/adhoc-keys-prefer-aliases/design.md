@@ -47,14 +47,14 @@ Constraints: no plugin-side caching beyond the metadata provider's existing per-
 - [Stock behavior change: bare-spelled identity aliases now appear as ad-hoc keys where they were previously dropped] → Unit test on `getKeyMap` for both spellings; e2e over the ClickHouse fixture (bare spelling) asserts stock shows both names.
 - [Stock behavior change: a computed alias whose expression contains a backticked column is no longer an ad-hoc key, and an existing filter on it gets no value suggestions] → Deliberate (D1); recorded in the changelog; a unit case asserts the exclusion in both spellings. Saved filters on such a column still execute, because the backend's ad-hoc filter reads its own DESCRIBE. So the stock key list is not a superset of the previous one.
 - [Existing e2e key-list assertions over `e2e.adhoc_topk` break once the fixture gains an alias column] → Grep the ad-hoc specs for exact key lists before adding the column; add the alias to the fixture and update assertions in the same task.
-- [`aliasFor` leaks into `MetricFindValue` objects Grafana receives] → Grafana already receives `type` on these keys and ignores extra properties. A same-type identity alias carries `aliasFor` whether or not the option is on, so the key objects are not byte-for-byte the previous ones; the option changes only which keys are returned.
+- [`aliasFor` leaks into `MetricFindValue` objects Grafana receives] → Grafana already receives `type` on these keys and ignores extra properties. A same-type identity alias carries `aliasFor` whether or not the option is on, so the key objects are not byte-for-byte the previous ones; the option changes only which keys are returned. The unit test "returns the stock shape when the option is off" (`src/datasource.adHocKeysPreferAliases.test.ts`) pins the option-off key objects, `aliasFor` included.
 - [Two identity aliases on one base both stay visible] → By design (no ranking); covered by a unit case.
 - [One extra DESCRIBE per validation of a query that leaves the key column unfiltered] → Issued only on that path and bounded by the validation timeout; a unit test asserts no DESCRIBE when the column is filtered.
 - [A computed alias over the key column (`toDate(...)`) still draws the warning] → Deliberate: only an exact identity is known to restrict the scan; covered by a unit case.
 
 ## Migration Plan
 
-No data migration. PR #249 was a local prototype; a variable saved with its `preferredColumns` JSON returns no options after this change. Rollback is reverting the commit. The option defaults off, so stock users see only the alias-parsing change: bare identity aliases are listed, and computed aliases with a backticked column are no longer listed.
+No data migration. PR #249 was a local prototype; a variable saved with its `preferredColumns` JSON returns no options after this change. Rollback is reverting the commit. The option defaults off, so stock users see only what is not behind it: the alias-parsing change (bare identity aliases are listed, and computed aliases with a backticked column are no longer listed) and the validation bar's identity-alias rule.
 
 ## Open Questions
 
