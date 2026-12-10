@@ -3,9 +3,7 @@
 ## Purpose
 
 Exposes the Hydrolix datasource as a Grafana annotation source. Owns the annotation-query lifecycle hooks (`prepareQuery`, `getDefaultQuery`) and the rules for how annotation requests interact with shared datasource state (ad-hoc filter cache, cached request options). Result-column-to-event-field binding is delegated to Grafana's built-in annotation field-mapping UI; the plugin does not impose a column convention.
-
 ## Requirements
-
 ### Requirement: Hydrolix SHALL be selectable as a Grafana annotation source
 
 The plugin SHALL declare the `annotations` capability so Grafana exposes the Hydrolix datasource in the dashboard "Annotations" datasource picker.
@@ -94,7 +92,7 @@ When the stored annotation target carries non-empty SQL, the query SHALL flow th
 
 ### Requirement: Annotation requests entering `query()` SHALL be retagged with `app: 'annotation'`
 
-When `DataSource.query()` receives a `DataQueryRequest` whose targets include any with `source === 'annotation'`, the method SHALL replace `request.app` with the string `'annotation'` via a spread copy before any instance state (`this.options`, `this.filters`) is read or updated. Detection SHALL use the `isAnnotationRequest` helper, which inspects only `target.source` — no refId, panelId, or other heuristic.
+When `DataSource.query()` receives a `DataQueryRequest` whose targets include any with `source === 'annotation'`, the method SHALL replace `request.app` with the string `'annotation'` via a spread copy before the request is handed to `super.query()`, so annotation traffic reaches the backend attributed as annotation work rather than as a dashboard panel query. Detection SHALL use the `isAnnotationRequest` helper, which inspects only `target.source` — no refId, panelId, or other heuristic.
 
 #### Scenario: Annotation request is retagged before super.query
 
@@ -108,44 +106,6 @@ When `DataSource.query()` receives a `DataQueryRequest` whose targets include an
 - WHEN `DataSource.query()` is invoked
 - THEN the request reaching `super.query()` SHALL retain its original `app` value
 
-### Requirement: Annotation refreshes SHALL preserve the cached panel-query filter state
-
-`DataSource.query()` MUST NOT update `this.filters` from an annotation request. Subsequent metadata calls (`getTagKeysForMap`, `getInterpolatedQuery`) SHALL continue to see the last panel's ad-hoc filters.
-
-#### Scenario: Annotation request does not overwrite this.filters
-
-- GIVEN `this.filters` holds the most recent panel `request.filters`
-- WHEN an annotation request enters `query()`
-- THEN `this.filters` SHALL remain equal to the previous panel filters after `query()` returns
-
-#### Scenario: Panel request still updates this.filters
-
-- GIVEN a `DataQueryRequest` from a panel (no annotation targets, `app === CoreApp.Dashboard`)
-- WHEN `query()` is invoked
-- THEN `this.filters` SHALL be set to `request.filters`
-
-#### Scenario: Ad-hoc filter survives an annotation refresh end-to-end
-
-- GIVEN a dashboard with both an active Hydrolix annotation and a panel constrained by an ad-hoc filter
-- WHEN the dashboard refreshes (firing both the annotation and the panel query)
-- THEN the panel SHALL render with the ad-hoc filter still applied
-
-### Requirement: Annotation requests SHALL update `this.options` when the range is real
-
-`this.options` caches `range` + `interval`, which annotation and panel queries share. Annotation requests with a real time range SHALL update `this.options`; requests with `range === ZERO_TIME_RANGE` SHALL NOT, matching the existing internal-metadata guard.
-
-#### Scenario: Annotation request with real range updates this.options
-
-- GIVEN an annotation request whose `range` is not `ZERO_TIME_RANGE`
-- WHEN `query()` is invoked
-- THEN `this.options` SHALL be set to the (retagged) request
-
-#### Scenario: ZERO_TIME_RANGE leaves this.options unchanged
-
-- GIVEN any request whose `range === ZERO_TIME_RANGE`
-- WHEN `query()` is invoked
-- THEN `this.options` SHALL hold its previous value
-
 ### Requirement: The DataQueryRequest handed to `query()` SHALL NOT be mutated
 
 Any retag inside `query()` MUST use a spread copy. The original request reference Grafana passes in SHALL remain unchanged after `query()` returns.
@@ -156,3 +116,4 @@ Any retag inside `query()` MUST use a spread copy. The original request referenc
 - WHEN `DataSource.query(r)` is invoked
 - THEN `r.app` SHALL still equal `CoreApp.Dashboard`
 - AND `r.targets` SHALL hold its original array reference
+
