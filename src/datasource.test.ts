@@ -108,6 +108,42 @@ describe("HdxDataSource", () => {
     expect(actual.rawSql).toEqual("foo templatedFoo");
   });
 
+  describe("adHocTable on the request", () => {
+    const query: HdxQuery = {
+      refId: "A",
+      rawSql: "SELECT 1 WHERE $__adHocFilter()",
+      round: "",
+      querySettings: [],
+    };
+    const filter = { key: "userAgent", operator: "=", value: "x" };
+
+    it("is the qualified ad hoc table when there are filters", () => {
+      const { datasource } = setupDataSourceMock({
+        variables: [adHocTableVariable],
+      });
+      const given = { ...query };
+      const actual = datasource.applyTemplateVariables(given, {}, [filter]);
+      expect(actual.adHocTable).toEqual("sample.table");
+      expect(given).toEqual(query);
+    });
+
+    it("is unset without filters", () => {
+      const { datasource } = setupDataSourceMock({
+        variables: [adHocTableVariable],
+      });
+      expect(
+        datasource.applyTemplateVariables(query, {}, []).adHocTable
+      ).toBeUndefined();
+    });
+
+    it("is unset when the table variable does not resolve", () => {
+      const { datasource } = setupDataSourceMock({ variables: [] });
+      expect(
+        datasource.applyTemplateVariables(query, {}, [filter]).adHocTable
+      ).toBeUndefined();
+    });
+  });
+
   describe("ad hoc filtering", () => {
     beforeEach(() => {
       jest.clearAllMocks();

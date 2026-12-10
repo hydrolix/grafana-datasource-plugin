@@ -413,6 +413,7 @@ export class DataSource extends DataSourceWithBackend<
     return {
       ...query,
       filters,
+      adHocTable: filters.length ? this.adHocFilterTableName() : undefined,
       rawSql: this.replace(rawQuery, scoped) || "",
     };
   }
