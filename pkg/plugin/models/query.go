@@ -23,7 +23,11 @@ type HdxQuery struct {
 	Round         string         `json:"round,omitempty"`
 	QuerySettings []QuerySetting `json:"querySettings,omitempty"`
 	Filters       []AdHocFilter  `json:"filters,omitempty"`
-	Meta          struct {
+	// AdHocTable is the dashboard's ad hoc table, sent by the frontend with a
+	// query that carries filters. A filter left out by every $__adHocFilter
+	// is reported only when this table lacks its column too.
+	AdHocTable string `json:"adHocTable,omitempty"`
+	Meta       struct {
 		TimeZone string `json:"timezone"`
 	} `json:"meta"`
 	TimeRange backend.TimeRange `json:"-"`

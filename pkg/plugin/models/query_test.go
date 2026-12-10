@@ -32,7 +32,7 @@ func TestAdHocFilter_JSONRoundTrip(t *testing.T) {
 }
 
 func TestHdxQuery_JSONRoundTrip(t *testing.T) {
-	input := []byte(`{"rawSql":"SELECT 1","format":1,"round":"1m","querySettings":[{"setting":"max_threads","value":"4"}],"filters":[{"key":"host","operator":"=","value":"prod-1"}],"meta":{"timezone":"UTC"}}`)
+	input := []byte(`{"rawSql":"SELECT 1","format":1,"round":"1m","querySettings":[{"setting":"max_threads","value":"4"}],"filters":[{"key":"host","operator":"=","value":"prod-1"}],"adHocTable":"db.logs","meta":{"timezone":"UTC"}}`)
 	var q HdxQuery
 	assert.NoError(t, json.Unmarshal(input, &q))
 
@@ -41,6 +41,7 @@ func TestHdxQuery_JSONRoundTrip(t *testing.T) {
 	assert.Equal(t, "1m", q.Round)
 	assert.Equal(t, []QuerySetting{{Setting: "max_threads", Value: "4"}}, q.QuerySettings)
 	assert.Equal(t, []AdHocFilter{{Key: "host", Operator: "=", Value: "prod-1"}}, q.Filters)
+	assert.Equal(t, "db.logs", q.AdHocTable)
 	assert.Equal(t, "UTC", q.Meta.TimeZone)
 
 	out, err := json.Marshal(q)
@@ -50,6 +51,12 @@ func TestHdxQuery_JSONRoundTrip(t *testing.T) {
 	var q2 HdxQuery
 	assert.NoError(t, json.Unmarshal(out, &q2))
 	assert.Equal(t, q, q2)
+}
+
+func TestHdxQuery_NoAdHocTableIsOmitted(t *testing.T) {
+	out, err := json.Marshal(HdxQuery{RawSQL: "SELECT 1"})
+	assert.NoError(t, err)
+	assert.NotContains(t, string(out), "adHocTable")
 }
 
 func TestHdxQuery_NonJSONFieldsNotMarshalled(t *testing.T) {

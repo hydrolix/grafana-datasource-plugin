@@ -1,10 +1,10 @@
 ## 1. Query model and frontend
 
-- [ ] 1.1 `models.HdxQuery`: add `AdHocTable string` with JSON tag `adHocTable,omitempty`.
-- [ ] 1.2 Go tests in `pkg/plugin/models`: `adHocTable` unmarshals, round-trips, and is absent from the JSON when empty.
-- [ ] 1.3 `src/types.ts`: add `adHocTable?: string` to `HdxQuery`.
-- [ ] 1.4 `applyTemplateVariables` (`src/datasource.ts`): set `adHocTable` from `adHocFilterTableName()` when the filter list is not empty and the table resolves.
-- [ ] 1.5 Jest: `adHocTable` is set with filters and a resolved table; unset with no filters; unset when the table variable does not resolve; the query passed in is not modified.
+- [x] 1.1 `models.HdxQuery`: add `AdHocTable string` with JSON tag `adHocTable,omitempty`.
+- [x] 1.2 Go tests in `pkg/plugin/models`: `adHocTable` unmarshals, round-trips, and is absent from the JSON when empty.
+- [x] 1.3 `src/types.ts`: add `adHocTable?: string` to `HdxQuery`.
+- [x] 1.4 `applyTemplateVariables` (`src/datasource.ts`): set `adHocTable` from `adHocFilterTableName()` when the filter list is not empty and the table resolves.
+- [x] 1.5 Jest: `adHocTable` is set with filters and a resolved table; unset with no filters; unset when the table variable does not resolve; the query passed in is not modified.
 
 ## 2. Skip recorder
 
