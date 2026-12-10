@@ -7,8 +7,10 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
+	"github.com/grafana/grafana-plugin-sdk-go/backend/log"
 	"github.com/grafana/grafana-plugin-sdk-go/data/sqlutil"
 	"github.com/hydrolix/clickhouse-sql-parser/parser"
 	"github.com/hydrolix/plugin/pkg/plugin/cte"
@@ -146,6 +148,10 @@ func AdHocFilterMacro(ctx context.Context, query *models.HdxQuery, params []stri
 		return "", fmt.Errorf("cannot apply ad hoc filters: unable to resolve keys for cte: %s", cteName)
 	}
 
+	rec := filterRecordFrom(ctx)
+	adHocColumns := sync.OnceValue(func() map[string]string {
+		return adHocTableColumns(ctx, query, cteName, keys, mdProvider)
+	})
 	keyNames := slices.Collect(maps.Keys(keys))
 	var conditions []string
 	for _, filter := range query.Filters {
@@ -155,8 +161,12 @@ func AdHocFilterMacro(ctx context.Context, query *models.HdxQuery, params []stri
 			column = mapTypeFilterKey.FindStringSubmatch(filter.Key)[1]
 		}
 		if !slices.Contains(keyNames, column) {
+			if rec != nil && lacksColumn(adHocColumns(), column) {
+				rec.missing(filter.Key, query.AdHocTable)
+			}
 			continue
 		}
+		rec.applied(filter.Key)
 		// Build the SQL key from trusted pieces. The base column is
 		// schema-validated above; for a map key the subscript is rebuilt as a
 		// backtick-quoted column + single-quoted escaped literal so the raw
@@ -181,6 +191,37 @@ func AdHocFilterMacro(ctx context.Context, query *models.HdxQuery, params []stri
 		return "1=1", nil
 	}
 	return strings.Join(conditions, " AND "), nil
+}
+
+// adHocTableColumns answers the column map of the dashboard's ad hoc table, or
+// nil when the query carries no usable one or its columns cannot be read; nil
+// reports nothing. When the macro filters that table itself, its map is the
+// one in hand. The lookup goes through GetKeys, so it is per user.
+func adHocTableColumns(ctx context.Context, query *models.HdxQuery, cteName string, cteKeys map[string]string, mdProvider *MetadataProvider) map[string]string {
+	table := query.AdHocTable
+	switch {
+	case table == "" || !explicitCTEArg.MatchString(table):
+		return nil
+	case table == cteName:
+		return cteKeys
+	}
+	columns, err := mdProvider.GetKeys(ctx, query.Headers, table)
+	if err != nil {
+		// A diagnostic must not fail the panel: report nothing for this query.
+		log.DefaultLogger.Debug("ad hoc filter skip check: cannot read the ad hoc table's columns", "error", err)
+		return nil
+	}
+	return columns
+}
+
+// lacksColumn reports whether a readable ad hoc table's column map lacks
+// column. A nil map is a table that could not be read, which reports nothing.
+func lacksColumn(columns map[string]string, column string) bool {
+	if columns == nil {
+		return false
+	}
+	_, ok := columns[column]
+	return !ok
 }
 
 // adHocMapKey rebuilds a Map-column filter key `column['subscript']` from
