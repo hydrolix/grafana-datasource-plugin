@@ -5,8 +5,9 @@
 ### Requirement: Preload time window is bounded to the trailing 24h and rounded
 
 The preload paths (`getTagValues` and `getTagKeysForMap`) SHALL cap the time
-range passed to the metadata query: the effective `from` SHALL be
-`max(range.from, range.to − 86400s)` and `to` SHALL be unchanged. Both paths
+range passed to the metadata query whenever they issue a time-filtered
+statement: the effective `from` SHALL be `max(range.from, range.to −
+86400s)` and `to` SHALL be unchanged. Both paths
 SHALL resolve the base range through the same shared helper, in this order:
 the time range Grafana passes in the hook's options argument (threaded from
 `getTagKeys`'s own options for map-key discovery); else the template
@@ -18,12 +19,15 @@ Neither path SHALL read request state cached on the datasource instance. The
 metadata query target SHALL carry `round = "5m"` so the plugin backend's
 existing round mechanism snaps both endpoints to 5-minute boundaries before
 macro expansion, making the interpolated SQL text stable within a rounding
-window. The SQL template SHALL keep the plain `$__timeFilter(${timeColumn})`
-filter (no cap arithmetic in SQL).
+window. The time-filtered form SHALL keep the plain
+`$__timeFilter(${timeColumn})` filter (no cap arithmetic in SQL). When the
+statement is the keyless form, the preload paths SHALL NOT resolve, cap, or
+pass a time range at all — there is no window to bound and no time macro to
+expand.
 
 #### Scenario: Long dashboard range is capped
 
-- **GIVEN** a dashboard time range spanning 90 days
+- **GIVEN** a dashboard time range spanning 90 days and a keyed target table
 - **WHEN** the value dropdown triggers a preload query
 - **THEN** the range passed to the metadata query SHALL have
   `from = to − 86400s`
@@ -31,7 +35,7 @@ filter (no cap arithmetic in SQL).
 
 #### Scenario: Short dashboard range is untouched
 
-- **GIVEN** a dashboard time range spanning 6 hours
+- **GIVEN** a dashboard time range spanning 6 hours and a keyed target table
 - **WHEN** the value dropdown triggers a preload query
 - **THEN** the range passed to the metadata query SHALL equal the dashboard
   range
@@ -77,7 +81,8 @@ filter (no cap arithmetic in SQL).
 
 #### Scenario: Executed SQL is stable across opens within a rounding window
 
-- **GIVEN** a dashboard with a `now`-relative time range
+- **GIVEN** a dashboard with a `now`-relative time range and a keyed target
+  table
 - **WHEN** the value dropdown is opened twice a few seconds apart within a
   single 5-minute rounding window
 - **THEN** the executed (rounded, macro-expanded) SQL SHALL be identical
@@ -91,3 +96,11 @@ filter (no cap arithmetic in SQL).
   `hdx_query_max_timerange_sec = 87000`
 - **THEN** the query SHALL NOT be cancelled by the timerange setting (the
   87000 value carries 2×round-interval slack over the 86400 cap)
+
+#### Scenario: Keyless preload skips the cap entirely
+
+- **GIVEN** a dashboard time range spanning 90 days and a target table with
+  no primary key
+- **WHEN** the value dropdown triggers a preload query
+- **THEN** no capped range SHALL be computed
+- **AND** the query target's range SHALL be `ZERO_TIME_RANGE`
