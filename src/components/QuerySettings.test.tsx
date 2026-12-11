@@ -14,6 +14,9 @@
  *       boolean  → <Select> with Yes/No options (not driven here — react-select
  *                  portals make jsdom interactions brittle; we only assert
  *                  presence by checking the row count).
+ *   - A saved setting labels.ts does not define (including names such as
+ *     "constructor" or "__proto__") renders as a text <Input>.
+ *   - A saved value is kept on mount, not replaced by its default.
  *
  * Mutation handlers (each call onSettingsChange):
  *   - Editing a number/textarea input fires onSettingsChange with the updated
@@ -145,11 +148,14 @@ describe("QuerySettings", () => {
     expect(separators.length).toBeGreaterThan(0);
   });
 
-  it("renders a saved setting named like an Object.prototype member as a text input", async () => {
-    setup([{ setting: "constructor", value: "x" }]);
-    await expand();
-    expect(screen.getByLabelText("constructor")).toHaveValue("x");
-  });
+  it.each(["constructor", "toString", "__proto__"])(
+    "renders a saved setting named %s as a text input",
+    async (settingName) => {
+      setup([{ setting: settingName, value: "x" }]);
+      await expand();
+      expect(screen.getByLabelText(settingName)).toHaveValue("x");
+    }
+  );
 
   // Pre-fill behaviour (`defaultValueFor`) is unit-tested directly in
   // `src/queryCommentDefault.test.ts`. The end-to-end "pick from dropdown →

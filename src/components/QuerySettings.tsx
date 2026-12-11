@@ -17,21 +17,18 @@ interface Props {
   settings: QuerySetting[];
 }
 
+// A Map, not an object: a stored name such as "constructor" must not
+// resolve to an Object.prototype member.
+const settingTypes = new Map<string, QuerySettingDefinition["type"]>(
+  labels.components.querySettings.values.map((definition) => [
+    definition.setting,
+    definition.type,
+  ])
+);
+
 export function QuerySettings({ settings, onSettingsChange }: Props) {
   const styles = useStyles2(getStyles);
   const [isOpen, toggleOpen] = useToggle(false);
-  // A Map, not an object: a stored name such as "constructor" must not
-  // resolve to an Object.prototype member.
-  const settingTypes = useMemo(
-    () =>
-      new Map<string, QuerySettingDefinition["type"]>(
-        labels.components.querySettings.values.map((definition) => [
-          definition.setting,
-          definition.type,
-        ])
-      ),
-    []
-  );
   const [settingsArray, setSettingsArray] = useState<SettingRow[]>(
     settings.map((setting) => ({
       ...setting,
@@ -77,7 +74,7 @@ export function QuerySettings({ settings, onSettingsChange }: Props) {
       };
       updateSettings(copy);
     },
-    [settingTypes, settingsArray, updateSettings]
+    [settingsArray, updateSettings]
   );
   const onValueUpdate = useCallback(
     (key: string, value: string) => {
