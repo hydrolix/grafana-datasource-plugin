@@ -166,6 +166,30 @@ describe("HdxDataSource", () => {
       expect(values).toEqual([100, 200].map((k) => ({ text: k, value: k })));
     });
 
+    it("should keep a numeric zero value", async () => {
+      getKeysMock.mockReturnValue(
+        Promise.resolve([
+          { text: "key1", value: "key1", type: "Nullable(UInt8)" },
+        ] as AdHocFilterKeys[])
+      );
+      queryMock.mockReturnValue(
+        of({
+          data: [
+            toDataFrame({
+              fields: [{ values: [1, 0] }],
+            }),
+          ],
+        })
+      );
+      let values = await datasource.getTagValues({ key: "key1", filters: [] });
+
+      expect(values).toEqual([
+        { text: 1, value: 1 },
+        { text: 0, value: 0 },
+        { text: "__null__", value: "__null__" },
+      ]);
+    });
+
     it("should append synthetic null for a Nullable column type even without null rows", async () => {
       getKeysMock.mockReturnValue(
         Promise.resolve([
