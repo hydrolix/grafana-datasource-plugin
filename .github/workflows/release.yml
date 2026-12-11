@@ -140,7 +140,7 @@ jobs:
     uses: ./.github/workflows/build-backend.yml
     needs: classify
     with:
-      go_version: '1.27.4'
+      go_version: '1.27.5'
 
   package:
     name: Package Plugin
