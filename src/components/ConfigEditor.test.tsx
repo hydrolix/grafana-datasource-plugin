@@ -382,6 +382,63 @@ describe("ConfigEditor", () => {
       );
     });
 
+    it.each([
+      ["5", "value cannot be less than 10000"],
+      ["0", undefined],
+      ["20000", undefined],
+    ])(
+      "checks hdx_query_max_result_bytes = %p against its minimum",
+      (value, error) => {
+        render(
+          <ConfigEditor
+            {...getDefaultProps({
+              querySettings: [{ setting: "hdx_query_max_result_bytes", value }],
+            })}
+          />
+        );
+        expandAdditionalSettings();
+        if (error) {
+          expect(screen.getByRole("alert")).toHaveTextContent(error);
+        } else {
+          expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+        }
+      }
+    );
+
+    it.each([
+      ["hdx_query_max_rows", "setting value is required"],
+      ["hdx_query_pool_name", "setting value is required"],
+      ["hdx_http_proxy_ttl", "setting value is required"],
+      ["hdx_query_admin_comment", undefined],
+      ["hdx_query_timerange_required", undefined],
+    ])("checks an empty value of %p against its type", (setting, error) => {
+      render(
+        <ConfigEditor
+          {...getDefaultProps({ querySettings: [{ setting, value: "" }] })}
+        />
+      );
+      expandAdditionalSettings();
+      if (error) {
+        expect(screen.getByRole("alert")).toHaveTextContent(error);
+      } else {
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      }
+    });
+
+    it("renders a textarea setting as a textarea", () => {
+      render(
+        <ConfigEditor
+          {...getDefaultProps({
+            querySettings: [{ setting: "hdx_query_admin_comment", value: "x" }],
+          })}
+        />
+      );
+      expandAdditionalSettings();
+      expect(screen.getByLabelText("hdx_query_admin_comment").tagName).toBe(
+        "TEXTAREA"
+      );
+    });
+
     it("does not mark an unknown setting named like an Object.prototype member invalid", () => {
       render(
         <ConfigEditor

@@ -79,6 +79,42 @@ export interface QuerySetting {
   value: string;
 }
 
+interface QuerySettingBase {
+  setting: string;
+  description: string;
+}
+
+interface NumberQuerySetting extends QuerySettingBase {
+  type: "number";
+  default: number;
+  min?: number;
+}
+
+interface BooleanQuerySetting extends QuerySettingBase {
+  type: "boolean";
+  default: boolean;
+}
+
+interface TextQuerySetting extends QuerySettingBase {
+  type: "text" | "textarea";
+  default?: string;
+}
+
+interface DurationQuerySetting extends QuerySettingBase {
+  type: "duration";
+  default?: string;
+}
+
+/**
+ * A query setting this plugin knows, as listed in `labels.ts`
+ * (`components.querySettings.values`).
+ */
+export type QuerySettingDefinition =
+  | NumberQuerySetting
+  | BooleanQuerySetting
+  | TextQuerySetting
+  | DurationQuerySetting;
+
 /**
  * Value that is used in the backend, but never sent over HTTP to the frontend
  */

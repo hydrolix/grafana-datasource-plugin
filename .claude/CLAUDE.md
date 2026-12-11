@@ -102,7 +102,7 @@ Host Go picks up the wrong toolchain. See `build-plugin`.
 
 | Gate                                | Level | Notes                       |
 |-------------------------------------|-------|------------------------------|
-| `npm run typecheck`                 | MUST  |                              |
+| `npm run typecheck`                 | MUST  | also runs the `@ts-expect-error` cases in `src/types.typecheck.ts`; its exports are unused on purpose |
 | `npm run lint`                      | MUST  |                              |
 | `npm run test:ci`                   | MUST  | `--passWithNoTests`: check count ≠ 0 |
 | `go vet ./...`                      | MUST  |                              |

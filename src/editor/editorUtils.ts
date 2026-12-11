@@ -1,5 +1,6 @@
 import { Monaco } from "@grafana/ui";
 import { Props } from "../components/QueryEditor";
+import { QuerySettingDefinition } from "../types";
 
 export const applyHotKey = (m: Monaco, props: Props) => {
   let applyBinding = (service: any) => {
@@ -54,7 +55,10 @@ export const updateOptions = (m: Monaco) => {
 export const isBooleanSettingOn = (value: unknown) =>
   ["1", "true"].includes(`${value}`);
 
-export const getDefaultValue = (value: any, type: string) => {
+export const getDefaultValue = (
+  value: QuerySettingDefinition["default"],
+  type: QuerySettingDefinition["type"] | undefined
+) => {
   if (type === "boolean") {
     return value ? "1" : "0";
   } else if (value !== undefined) {

@@ -1,4 +1,5 @@
 import { HDX_QUERY_COMMENT_DEFAULT } from "./queryCommentDefault";
+import { QuerySettingDefinition } from "./types";
 
 export default {
   components: {
@@ -363,7 +364,7 @@ export default {
           description:
             "Set the TTL for queries executed through the HTTP proxy. Supports values in seconds (e.g., 60) or duration expressions (e.g., 10s, 5m, 1h).",
         },
-      ],
+      ] satisfies readonly QuerySettingDefinition[],
     },
   },
 };

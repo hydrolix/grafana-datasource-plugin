@@ -20,7 +20,7 @@
  *     value, preserving the setting name and type.
  *   - Clicking the row's "delete setting" button fires onSettingsChange with
  *     the row removed.
- *   - Clicking "new setting" appends an empty-name row of type "string".
+ *   - Clicking "new setting" appends an empty-name row with no type.
  *
  * showAdd guard:
  *   - The "new setting" button is hidden while any row has an empty
@@ -118,7 +118,7 @@ describe("QuerySettings", () => {
 
     expect(onSettingsChange).toHaveBeenLastCalledWith([
       { setting: "hdx_query_max_rows", value: "100", type: "number" },
-      { setting: "", value: "", type: "string" },
+      { setting: "", value: "", type: undefined },
     ]);
     expect(screen.queryByLabelText("new setting")).not.toBeInTheDocument();
   });
@@ -143,6 +143,12 @@ describe("QuerySettings", () => {
       .getAllByDisplayValue("=")
       .filter((el) => (el as HTMLInputElement).disabled);
     expect(separators.length).toBeGreaterThan(0);
+  });
+
+  it("renders a saved setting named like an Object.prototype member as a text input", async () => {
+    setup([{ setting: "constructor", value: "x" }]);
+    await expand();
+    expect(screen.getByLabelText("constructor")).toHaveValue("x");
   });
 
   // Pre-fill behaviour (`defaultValueFor`) is unit-tested directly in
