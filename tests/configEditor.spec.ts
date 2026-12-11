@@ -361,3 +361,32 @@ test("an API-created data source without exposeErrors shows error exposure on wi
   await expect(configPage.exposeErrorsMaxCount()).toHaveValue("5");
   await expect(configPage.exposeErrorsTtl()).toHaveValue("300");
 });
+
+test("an API-created data source with a zero max error count marks that field", async ({
+  createDataSource,
+  gotoDataSourceConfigPage,
+  page,
+}) => {
+  const labels = allLabels.components.config.editor;
+  const configPage = ConfigPageSteps.getLocator(page);
+  const ds = await createDataSource({
+    type: "hydrolix-hydrolix-datasource",
+    name: "zero exposeErrors maxCount",
+    jsonData: {
+      host: "localhost",
+      port: 9000,
+      protocol: "native",
+      exposeErrors: { enabled: true, maxCount: 0 },
+    },
+  });
+  await gotoDataSourceConfigPage(ds.uid);
+  await closeWhatsNewDialog(page);
+
+  await configPage.additionalSettingsExpandable().click({ force: true });
+  await expect(configPage.exposeErrorsEnabledSwitch()).toBeChecked();
+  await expect(
+    page.getByTestId(labels.exposeErrorsMaxCount.testId)
+  ).toContainText(labels.exposeErrorsMaxCount.error);
+  await expect(page.getByText(labels.exposeErrorsVariableName.error)).toHaveCount(0);
+  await expect(page.getByText(labels.exposeErrorsTtl.error)).toHaveCount(0);
+});

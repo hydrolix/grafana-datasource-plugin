@@ -29,7 +29,10 @@ import {
   QuerySetting,
 } from "../types";
 import allLabels from "labels";
-import defaultConfigs, { resolveExposeErrors } from "defaultConfigs";
+import defaultConfigs, {
+  resolveExposeErrors,
+  unusableExposeErrorsFields,
+} from "defaultConfigs";
 import {
   parseLookbackSeconds,
   QUERY_DURATION_REGEX,
@@ -57,6 +60,7 @@ export function ConfigEditor(props: Props) {
   const { onOptionsChange, options } = props;
   const { jsonData, secureJsonFields } = options;
   const exposeErrors = resolveExposeErrors(jsonData?.exposeErrors);
+  const unusableExposeErrors = unusableExposeErrorsFields(exposeErrors);
 
   // Apply defaults via effect (not inline) — Grafana 13 / React 18 drops
   // setState during render. Detect a fresh datasource by checking the domain
@@ -835,6 +839,8 @@ export function ConfigEditor(props: Props) {
                   data-testid={labels.exposeErrorsVariableName.testId}
                   label={labels.exposeErrorsVariableName.label}
                   description={labels.exposeErrorsVariableName.description}
+                  invalid={unusableExposeErrors.includes("variableName")}
+                  error={labels.exposeErrorsVariableName.error}
                 >
                   <Input
                     name={"exposeErrorsVariableName"}
@@ -861,6 +867,8 @@ export function ConfigEditor(props: Props) {
                   data-testid={labels.exposeErrorsMaxCount.testId}
                   label={labels.exposeErrorsMaxCount.label}
                   description={labels.exposeErrorsMaxCount.description}
+                  invalid={unusableExposeErrors.includes("maxCount")}
+                  error={labels.exposeErrorsMaxCount.error}
                 >
                   <Input
                     name={"exposeErrorsMaxCount"}
@@ -888,6 +896,8 @@ export function ConfigEditor(props: Props) {
                   data-testid={labels.exposeErrorsTtl.testId}
                   label={labels.exposeErrorsTtl.label}
                   description={labels.exposeErrorsTtl.description}
+                  invalid={unusableExposeErrors.includes("ttl")}
+                  error={labels.exposeErrorsTtl.error}
                 >
                   <Input
                     name={"exposeErrorsTtl"}
