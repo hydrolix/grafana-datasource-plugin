@@ -24,7 +24,7 @@ The config editor shows the switch and the field values from the resolved block.
 
 ### D2. Flag the field, keep the stored value
 
-The editor passes `invalid` and an error message to each listed field's `Field`, the same way the Host and Port fields report a missing value. The message says no errors are recorded until the field is fixed. The switch keeps showing `enabled`, and the inputs keep showing the stored value.
+The editor passes `invalid` and an error message to each listed field's `Field`, the same way the Host and Port fields report a missing value. The message says no errors are recorded until the field is fixed. The switch keeps showing `enabled`, and no input shows the default in place of the stored value. A `0` or non-numeric count or TTL shows as an empty field, the same as a cleared one.
 
 **Alternative considered:** resolve an unusable value to its default, so the editor and the runtime agree with no message. Rejected: the editor shows the resolved values, so clearing a field would snap it back to the default while the admin types. It also reverses the decision, made in HDX-12841, that an explicit `0` or `""` is kept.
 

@@ -2,7 +2,7 @@
 
 ### Requirement: Unusable settings record nothing and are flagged in the editor
 
-One rule SHALL decide which resolved settings are unusable: a `variableName` that is not a string or is blank, a `maxCount` that is not a number of 1 or more, and a `ttl` that is not a number above 0, each compared after `Number()` conversion. With error exposure enabled, the error exposer SHALL NOT write to the URL while any setting is unusable. The config editor SHALL mark each unusable field as invalid, with an error saying that no errors are recorded until it is fixed, and SHALL keep showing the stored value. For any stored `exposeErrors`, the editor SHALL show error exposure as recording (switch on and no field marked invalid) exactly when a query error is written to the URL on a dashboard that has a variable with the configured name.
+One rule SHALL decide which resolved settings are unusable: a `variableName` that is not a string or is blank, a `maxCount` that is not a number of 1 or more, and a `ttl` that is not a number above 0, each compared after `Number()` conversion. With error exposure enabled, the error exposer SHALL NOT write to the URL while any setting is unusable. The config editor SHALL mark each unusable field as invalid, with an error saying that no errors are recorded until it is fixed, and SHALL NOT show the default in place of the stored value. A stored `0` or non-numeric count or TTL shows as an empty field, like a cleared one. For any stored `exposeErrors`, the editor SHALL show error exposure as recording (switch on and no field marked invalid) exactly when a query error is written to the URL on a dashboard that has a variable with the configured name.
 
 #### Scenario: Usable settings are not flagged
 
