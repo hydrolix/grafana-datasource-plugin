@@ -18,10 +18,10 @@ export const minOnText: QuerySettingDefinition = {
   min: 1,
 };
 
+// On the property's own type: against the whole union TypeScript reports this
+// on the declaration, where any other error would satisfy the directive too.
 // @ts-expect-error a number setting's default is a number
-export const stringDefaultOnNumber: QuerySettingDefinition = {
-  setting: "hdx_example",
-  description: "",
-  type: "number",
-  default: "3",
-};
+export const stringDefaultOnNumber: Extract<
+  QuerySettingDefinition,
+  { type: "number" }
+>["default"] = "3";

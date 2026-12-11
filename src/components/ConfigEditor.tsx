@@ -51,6 +51,16 @@ const isQuerySetting = (entry: unknown): entry is QuerySetting =>
   entry !== null &&
   !((entry as { setting?: unknown }).setting instanceof Object);
 
+// Whether an empty value is an error. A Record, so a new setting type has to
+// answer here as well as in settingInput.
+const VALUE_REQUIRED: Record<QuerySettingDefinition["type"], boolean> = {
+  number: true,
+  text: true,
+  duration: true,
+  boolean: false,
+  textarea: false,
+};
+
 export function ConfigEditor(props: Props) {
   const { onOptionsChange, options } = props;
   const { jsonData, secureJsonFields } = options;
@@ -142,7 +152,7 @@ export function ConfigEditor(props: Props) {
       const min = option?.type === "number" ? option.min : undefined;
       if (
         type &&
-        ["number", "text", "duration"].includes(type) &&
+        VALUE_REQUIRED[type] &&
         (querySettings.value === "" || querySettings.value === undefined)
       ) {
         errors[index] = "setting value is required";
@@ -437,25 +447,25 @@ export function ConfigEditor(props: Props) {
       case "duration":
       // A saved setting this plugin version does not define.
       case undefined:
-        return (
-          <Input
-            name={key}
-            width={80}
-            value={value ?? ""}
-            min={definition?.type === "number" ? definition.min : undefined}
-            onChange={(e) =>
-              onQuerySettingsChange(index)(e.currentTarget.value)
-            }
-            onBlur={onQuerySettingBlur(index)}
-            label={key}
-            aria-label={key}
-          />
-        );
-      default: {
-        const unhandled: never = definition;
-        return unhandled;
-      }
+        break;
+      default:
+        // Compile-time only: a new setting type has to pick its input above.
+        // A type that gets past the union still renders the text input.
+        definition satisfies never;
     }
+    // No `min` attribute: it does nothing on a text input. settingErrors
+    // enforces a number setting's minimum.
+    return (
+      <Input
+        name={key}
+        width={80}
+        value={value ?? ""}
+        onChange={(e) => onQuerySettingsChange(index)(e.currentTarget.value)}
+        onBlur={onQuerySettingBlur(index)}
+        label={key}
+        aria-label={key}
+      />
+    );
   };
 
   return (

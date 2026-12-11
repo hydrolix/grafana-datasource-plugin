@@ -145,16 +145,16 @@ describe("QuerySettings", () => {
     expect(separators.length).toBeGreaterThan(0);
   });
 
-  // Pre-fill behaviour (`defaultValueFor`) is unit-tested directly in
-  // `src/queryCommentDefault.test.ts`. The end-to-end "pick from dropdown →
-  // input filled" flow is exercised in Playwright (`tests/queryComment.spec.ts`)
-  // because driving react-select through jsdom is brittle (see preamble).
   it("renders a saved setting named like an Object.prototype member as a text input", async () => {
     setup([{ setting: "constructor", value: "x" }]);
     await expand();
     expect(screen.getByLabelText("constructor")).toHaveValue("x");
   });
 
+  // Pre-fill behaviour (`defaultValueFor`) is unit-tested directly in
+  // `src/queryCommentDefault.test.ts`. The end-to-end "pick from dropdown →
+  // input filled" flow is exercised in Playwright (`tests/queryComment.spec.ts`)
+  // because driving react-select through jsdom is brittle (see preamble).
   it("round-trip: a saved custom value is not overwritten with the default on mount", async () => {
     setup([{ setting: "hdx_query_admin_comment", value: "custom note" }]);
     await expand();

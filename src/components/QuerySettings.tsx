@@ -147,22 +147,21 @@ export function QuerySettings({ settings, onSettingsChange }: Props) {
       // A blank "new setting" row, or a saved setting this plugin version
       // does not define.
       case undefined:
-        return (
-          <Input
-            name={setting.setting}
-            width={40}
-            value={setting.value ?? ""}
-            onChange={(e) =>
-              onValueUpdate(setting.setting, e.currentTarget.value)
-            }
-            aria-label={setting.setting}
-          />
-        );
-      default: {
-        const unhandled: never = setting.type;
-        return unhandled;
-      }
+        break;
+      default:
+        // Compile-time only: a new setting type has to pick its input above.
+        // A type that gets past the union still renders the text input.
+        setting.type satisfies never;
     }
+    return (
+      <Input
+        name={setting.setting}
+        width={40}
+        value={setting.value ?? ""}
+        onChange={(e) => onValueUpdate(setting.setting, e.currentTarget.value)}
+        aria-label={setting.setting}
+      />
+    );
   };
 
   return (

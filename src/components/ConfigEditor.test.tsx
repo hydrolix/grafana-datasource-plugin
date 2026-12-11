@@ -397,9 +397,6 @@ describe("ConfigEditor", () => {
           />
         );
         expandAdditionalSettings();
-        expect(
-          screen.getByLabelText("hdx_query_max_result_bytes")
-        ).toHaveAttribute("min", "10000");
         if (error) {
           expect(screen.getByRole("alert")).toHaveTextContent(error);
         } else {
@@ -407,6 +404,26 @@ describe("ConfigEditor", () => {
         }
       }
     );
+
+    it.each([
+      ["hdx_query_max_rows", "setting value is required"],
+      ["hdx_query_pool_name", "setting value is required"],
+      ["hdx_http_proxy_ttl", "setting value is required"],
+      ["hdx_query_admin_comment", undefined],
+      ["hdx_query_timerange_required", undefined],
+    ])("checks an empty value of %p against its type", (setting, error) => {
+      render(
+        <ConfigEditor
+          {...getDefaultProps({ querySettings: [{ setting, value: "" }] })}
+        />
+      );
+      expandAdditionalSettings();
+      if (error) {
+        expect(screen.getByRole("alert")).toHaveTextContent(error);
+      } else {
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      }
+    });
 
     it("renders a textarea setting as a textarea", () => {
       render(
