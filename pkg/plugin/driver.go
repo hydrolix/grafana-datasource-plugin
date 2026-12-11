@@ -529,8 +529,12 @@ func (h *Hydrolix) MutateQueryData(ctx context.Context, req *backend.QueryDataRe
 }
 
 // MutateQuery adds user location timezone metadata if it is available. Also, it rounds the Query Time Range to
-// specified time interval.
+// specified time interval, and puts the query's refID on the context for the ad hoc filter skip record.
 func (h *Hydrolix) MutateQuery(ctx context.Context, req backend.DataQuery) (context.Context, backend.DataQuery) {
+	// The macro records skipped ad hoc filters against this query's refID;
+	// this is the only hook whose context reaches the macro and knows it.
+	ctx = withQueryRefID(ctx, req.RefID)
+
 	var dataQuery struct {
 		Meta struct {
 			TimeZone string `json:"timezone"`

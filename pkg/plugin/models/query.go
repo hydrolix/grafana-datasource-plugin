@@ -23,7 +23,11 @@ type HdxQuery struct {
 	Round         string         `json:"round,omitempty"`
 	QuerySettings []QuerySetting `json:"querySettings,omitempty"`
 	Filters       []AdHocFilter  `json:"filters,omitempty"`
-	Meta          struct {
+	// AdHocTable is the dashboard's ad hoc table, sent by the frontend with a
+	// query that carries filters. A filter left out by every $__adHocFilter
+	// is reported only when this table lacks its column too.
+	AdHocTable string `json:"adHocTable,omitempty"`
+	Meta       struct {
 		TimeZone string `json:"timezone"`
 	} `json:"meta"`
 	TimeRange backend.TimeRange `json:"-"`
@@ -45,16 +49,11 @@ type AdHocFilter struct {
 // Used by the interpolator's macro-expansion loop, which feeds each
 // successive macro the partially-rewritten SQL so positional reasoning
 // stays consistent. Ported from the fork's HDXQuery.WithSQL.
+//
+// It copies the whole struct rather than listing fields, so a field added to
+// HdxQuery reaches the macros without a change here.
 func (q *HdxQuery) WithSQL(rawSQL string) *HdxQuery {
-	return &HdxQuery{
-		RawSQL:        rawSQL,
-		Format:        q.Format,
-		Round:         q.Round,
-		QuerySettings: q.QuerySettings,
-		Filters:       q.Filters,
-		Meta:          q.Meta,
-		TimeRange:     q.TimeRange,
-		Interval:      q.Interval,
-		Headers:       q.Headers,
-	}
+	clone := *q
+	clone.RawSQL = rawSQL
+	return &clone
 }

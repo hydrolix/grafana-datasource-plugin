@@ -445,8 +445,14 @@ The plugin ensures filters are applied only when valid for the selected table.
 The plugin reads a table's column names again a minute after it last read them. A column or alias added to the table
 while a dashboard is open appears in the filter key list, and a filter on it applies, within a minute, without
 reloading the page or saving the data source. The same holds when a column or alias is removed or renamed: within a
-minute, a filter on the old name stops applying. Panels then return rows that filter does not restrict, with no error,
-while the filter is still shown.
+minute, a filter on the old name stops applying. Panels then return rows that filter does not restrict, while the
+filter is still shown.
+
+A filter that applies nowhere is flagged on the panel: when a panel's query leaves a filter out and the dashboard's ad
+hoc table has no such column either, the panel header shows a warning icon. Hovering it names the filter and the table;
+clicking it opens the panel inspector. The rows are still returned, unfiltered by that filter. A dashboard whose panels
+read several tables leaves a filter out of the panels whose table lacks its column; as long as the ad hoc table has the
+column, those panels show no warning.
 
 #### Configure ad hoc filters
 
