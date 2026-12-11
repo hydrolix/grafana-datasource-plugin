@@ -442,6 +442,12 @@ ORDER BY time
 
 The plugin ensures filters are applied only when valid for the selected table.
 
+The plugin reads a table's column names again a minute after it last read them. A column or alias added to the table
+while a dashboard is open appears in the filter key list, and a filter on it applies, within a minute, without
+reloading the page or saving the data source. The same holds when a column or alias is removed or renamed: within a
+minute, a filter on the old name stops applying. Panels then return rows that filter does not restrict, with no error,
+while the filter is still shown.
+
 #### Configure ad hoc filters
 
 To enable ad hoc filters, both the data source and the dashboard must be configured properly:

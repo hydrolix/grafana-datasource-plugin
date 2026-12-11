@@ -19,6 +19,7 @@ import (
 	"github.com/hydrolix/plugin/pkg/plugin/cte"
 	"github.com/hydrolix/plugin/pkg/plugin/exchange"
 	"github.com/jellydator/ttlcache/v3"
+	"golang.org/x/sync/singleflight"
 )
 
 // PrimaryKeyQuery looks up the primary key for a (database, table) pair.
@@ -59,26 +60,46 @@ type metadataDS interface {
 }
 
 // MetadataProvider caches primary-key lookups and column-type maps, per
-// (forwarded identity, database, table) and (forwarded identity, CTE). Both caches use ttlcache with a 1-hour TTL —
-// matches the connection cache (C3) and the fork's hardcoded choice.
+// (forwarded identity, database, table) and (forwarded identity, CTE). The
+// primary-key cache uses ttlcache with a 1-hour TTL — matches the connection
+// cache (C3) and the fork's hardcoded choice. The column-type map expires
+// sooner, and on a fixed schedule: see adHocKeysTTL.
 //
 // Schema queries are issued through ds.QueryData(...), so they participate
 // in OAuth-keyed pooling (C4) and the TTL connection cache (C3) identically
 // to user-driven panel queries.
 type MetadataProvider struct {
-	ds       metadataDS
-	pkCache  *ttlcache.Cache[string, string]
-	keyCache *ttlcache.Cache[string, map[string]string]
+	ds        metadataDS
+	pkCache   *ttlcache.Cache[string, string]
+	keyCache  *ttlcache.Cache[string, map[string]string]
+	keyFlight singleflight.Group
 }
+
+// adHocKeysTTL bounds how long a column-type map is reused, counted from the
+// DESCRIBE that produced it. A Hydrolix table gains names while dashboards are
+// open (a naming profile publishes `userAgent` as an alias of `UA`), and
+// $__adHocFilter drops a filter whose column the map does not list, so a stale
+// map returns unfiltered rows for a filter on the new name. Reads do not
+// extend an entry: a dashboard that queries more often than the TTL would
+// otherwise keep the first map for the life of the datasource instance. The
+// frontend's key list expires on the same schedule (AD_HOC_KEYS_TTL_MS).
+const adHocKeysTTL = time.Minute
 
 // NewMetadataProvider builds a MetadataProvider with both caches initialised
 // and their sweep goroutines started.
 func NewMetadataProvider(ds metadataDS) *MetadataProvider {
+	return newMetadataProvider(ds, adHocKeysTTL)
+}
+
+// newMetadataProvider takes the column-type map's TTL, so tests can watch an
+// entry expire.
+func newMetadataProvider(ds metadataDS, keysTTL time.Duration) *MetadataProvider {
 	pkCache := ttlcache.New[string, string](
 		ttlcache.WithTTL[string, string](time.Hour),
 	)
 	keyCache := ttlcache.New[string, map[string]string](
-		ttlcache.WithTTL[string, map[string]string](time.Hour),
+		ttlcache.WithTTL[string, map[string]string](keysTTL),
+		ttlcache.WithDisableTouchOnHit[string, map[string]string](),
 	)
 	go pkCache.Start()
 	go keyCache.Start()
@@ -162,9 +183,15 @@ func (p *MetadataProvider) GetPK(ctx context.Context, headers http.Header, datab
 	return pk, nil
 }
 
+// keysFlightCeiling bounds a shared column lookup. The lookup runs detached
+// from every caller's cancellation, so this is what stops a hung DESCRIBE from
+// holding the flight open forever.
+const keysFlightCeiling = 30 * time.Second
+
 // GetKeys returns the column-name → column-type map for the given CTE or
 // table reference. Cache miss issues a DESCRIBE; subsequent calls within
-// the TTL hit the cache.
+// the TTL hit the cache. Simultaneous misses for the same user and CTE share
+// one DESCRIBE.
 func (p *MetadataProvider) GetKeys(ctx context.Context, headers http.Header, cte string) (map[string]string, error) {
 	cacheKey := scopedKey(cacheScope(ctx, headers), cte)
 
@@ -173,13 +200,39 @@ func (p *MetadataProvider) GetKeys(ctx context.Context, headers http.Header, cte
 		return entry.Value(), nil
 	}
 
-	log.DefaultLogger.Debug("MetadataProvider: keys cache miss", "cte", cte)
-	keys, err := p.QueryKeys(ctx, headers, cte)
-	if err != nil {
-		return nil, err
+	// When an entry expires, every filtered panel on the dashboard misses at
+	// once. Keyed on the per-user cache key, so one person's DESCRIBE never
+	// answers another's.
+	ch := p.keyFlight.DoChan(cacheKey, func() (any, error) {
+		// A caller that missed can arrive only after the flight that refilled
+		// the entry has finished, which starts a new flight.
+		if entry := p.keyCache.Get(cacheKey); entry != nil {
+			return entry.Value(), nil
+		}
+		log.DefaultLogger.Debug("MetadataProvider: keys cache miss", "cte", cte)
+		// Detached: the first caller's panel going away is routine and must
+		// not cancel the lookup the others wait on. WithoutCancel keeps the
+		// forwarded identity that rides on the context.
+		flightCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keysFlightCeiling)
+		defer cancel()
+		keys, err := p.QueryKeys(flightCtx, headers, cte)
+		if err != nil {
+			return nil, err
+		}
+		p.keyCache.Set(cacheKey, keys, ttlcache.DefaultTTL)
+		return keys, nil
+	})
+
+	select {
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		keys, _ := res.Val.(map[string]string)
+		return keys, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
-	p.keyCache.Set(cacheKey, keys, ttlcache.DefaultTTL)
-	return keys, nil
 }
 
 // QueryPK issues the primary-key lookup SQL and returns the first cell of

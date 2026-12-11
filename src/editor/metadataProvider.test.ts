@@ -1,5 +1,5 @@
 import { DataQueryResponse, toDataFrame } from "@grafana/data";
-import { firstValueFrom, of } from "rxjs";
+import { firstValueFrom, of, Subject } from "rxjs";
 import { getKeyMap, getMetadataProvider, getQueryRunner } from "./metadataProvider";
 import {
   MockDataSourceInstanceSettings,
@@ -12,6 +12,7 @@ import {
   DESCRIBE_UUID_IP,
 } from "../__mocks__/tableDescribes";
 import {
+  AD_HOC_KEYS_TTL_MS,
   ARRAY_TYPES,
   SUPPORTED_TYPES,
   NULLABLE_TYPES,
@@ -227,6 +228,133 @@ describe("MetadataProvider", () => {
     await mdp.tableKeys("table");
     await mdp.tableKeys("table");
     expect(queryMock).toHaveBeenCalledTimes(1);
+  });
+
+  // A naming profile publishes `userAgent` as an alias of the existing `UA`
+  // while the dashboard is open. Grafana keeps this DataSource instance, and
+  // so the key list, until the page reloads or the datasource is saved; the
+  // new name must reach the filter dropdown without either.
+  describe("key names published while the page is open", () => {
+    const START = 1_700_000_000_000;
+    const withUserAgent = {
+      fields: [
+        { values: [...KEY_RESPONSE.fields[0].values, "userAgent"] },
+        { values: [...KEY_RESPONSE.fields[1].values, "String"] },
+        { values: [...KEY_RESPONSE.fields[2].values, "ALIAS"] },
+        { values: [...KEY_RESPONSE.fields[3].values, "`column1`"] },
+      ],
+    };
+    const keyResponse = of({ data: [toDataFrame(KEY_RESPONSE)] });
+    const userAgentResponse = of({ data: [toDataFrame(withUserAgent)] });
+    let now: jest.SpyInstance<number, []>;
+    beforeEach(() => {
+      now = jest.spyOn(performance, "now").mockReturnValue(START);
+    });
+    afterEach(() => now.mockRestore());
+
+    const names = async (
+      mdp: ReturnType<typeof getMetadataProvider>,
+      table = "table"
+    ) => (await mdp.tableKeys(table)).map((k) => k.value);
+    const describedTables = () =>
+      queryMock.mock.calls.map(([request]) => request.targets[0].rawSql);
+    // query() subscribes to the runner's observable only after preparing its
+    // targets asynchronously; a Subject must not emit before that.
+    const subscribed = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+    test("appear once the key list's TTL has passed", async () => {
+      queryMock
+        .mockReturnValueOnce(keyResponse)
+        .mockReturnValueOnce(userAgentResponse);
+      const mdp = getMetadataProvider(datasource);
+
+      expect(await names(mdp)).not.toContain("userAgent");
+
+      now.mockReturnValue(START + AD_HOC_KEYS_TTL_MS);
+      expect(await names(mdp)).toContain("userAgent");
+      expect(queryMock).toHaveBeenCalledTimes(2);
+    });
+
+    test("expire per table", async () => {
+      queryMock.mockReturnValue(keyResponse);
+      const mdp = getMetadataProvider(datasource);
+
+      await mdp.tableKeys("db.a");
+      now.mockReturnValue(START + AD_HOC_KEYS_TTL_MS - 1);
+      await mdp.tableKeys("db.b");
+      queryMock.mockClear();
+
+      now.mockReturnValue(START + AD_HOC_KEYS_TTL_MS);
+      await mdp.tableKeys("db.a");
+      expect(describedTables()).toEqual(["DESCRIBE db.a"]);
+    });
+
+    test("are not extended by a system clock change", async () => {
+      queryMock
+        .mockReturnValueOnce(keyResponse)
+        .mockReturnValueOnce(userAgentResponse);
+      const wallClock = jest
+        .spyOn(Date, "now")
+        .mockReturnValue(1_800_000_000_000);
+      const mdp = getMetadataProvider(datasource);
+
+      await mdp.tableKeys("table");
+      wallClock.mockReturnValue(1_800_000_000_000 - 3_600_000);
+      now.mockReturnValue(START + AD_HOC_KEYS_TTL_MS);
+      expect(await names(mdp)).toContain("userAgent");
+      wallClock.mockRestore();
+    });
+
+    test("share one DESCRIBE between simultaneous requests", async () => {
+      const pending = new Subject<DataQueryResponse>();
+      queryMock.mockReturnValueOnce(pending);
+      const mdp = getMetadataProvider(datasource);
+
+      const both = Promise.all([names(mdp), names(mdp)]);
+      await subscribed();
+      pending.next({ data: [toDataFrame(KEY_RESPONSE)] });
+      pending.complete();
+
+      const [first, second] = await both;
+      expect(first).toEqual(second);
+      expect(queryMock).toHaveBeenCalledTimes(1);
+    });
+
+    test("are read again after a failed re-read", async () => {
+      queryMock
+        .mockReturnValueOnce(keyResponse)
+        .mockReturnValueOnce(
+          of({ data: [], errors: [{ message: "cluster unavailable" }] })
+        )
+        .mockReturnValueOnce(userAgentResponse);
+      const mdp = getMetadataProvider(datasource);
+
+      await mdp.tableKeys("table");
+      now.mockReturnValue(START + AD_HOC_KEYS_TTL_MS);
+      await expect(mdp.tableKeys("table")).rejects.toThrow(
+        'unable to resolve filterable columns for "table"'
+      );
+
+      expect(await names(mdp)).toContain("userAgent");
+      expect(queryMock).toHaveBeenCalledTimes(3);
+    });
+
+    test("are not replaced by a late response", async () => {
+      const late = new Subject<DataQueryResponse>();
+      queryMock.mockReturnValueOnce(late).mockReturnValueOnce(userAgentResponse);
+      const mdp = getMetadataProvider(datasource);
+
+      const stale = mdp.tableKeys("table");
+      now.mockReturnValue(START + AD_HOC_KEYS_TTL_MS);
+      expect(await names(mdp)).toContain("userAgent");
+      await subscribed();
+      late.next({ data: [toDataFrame(KEY_RESPONSE)] });
+      late.complete();
+      await stale;
+
+      now.mockReturnValue(START + AD_HOC_KEYS_TTL_MS + 1);
+      expect(await names(mdp)).toContain("userAgent");
+    });
   });
 
   test("get pk", async () => {
