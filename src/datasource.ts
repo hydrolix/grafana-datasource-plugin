@@ -630,8 +630,10 @@ export class DataSource extends DataSourceWithBackend<
     );
     let values: string[] = this.getValuesFromResponse(response);
     return [
+      // Not a truthiness check: numeric columns arrive as numbers, and 0 is a
+      // real value. Raw NULLs are dropped here; "" becomes SYNTHETIC_EMPTY.
       ...values
-        .filter((v) => v)
+        .filter((v) => v !== null && v !== undefined && v !== "")
         .filter((v) => ![SYNTHETIC_EMPTY, SYNTHETIC_NULL].includes(v)),
 
       values.filter((v) => v === "").length ? SYNTHETIC_EMPTY : null,
