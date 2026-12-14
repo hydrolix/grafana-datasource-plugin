@@ -64,6 +64,15 @@ const VALUE_REQUIRED: Record<QuerySettingDefinition["type"], boolean> = {
   textarea: false,
 };
 
+// A Map, not an object: a stored name such as "constructor" must not
+// resolve to an Object.prototype member.
+const querySettingDefinitions = new Map<string, QuerySettingDefinition>(
+  allLabels.components.querySettings.values.map((definition) => [
+    definition.setting,
+    definition,
+  ])
+);
+
 export function ConfigEditor(props: Props) {
   const { onOptionsChange, options } = props;
   const { jsonData, secureJsonFields } = options;
@@ -104,16 +113,6 @@ export function ConfigEditor(props: Props) {
       value: CredentialsType.ForwardOAuthExchange,
     },
   ];
-  // A Map, not an object: a stored name such as "constructor" must not
-  // resolve to an Object.prototype member.
-  let querySettingDefinitions = useMemo(
-    () =>
-      new Map<string, QuerySettingDefinition>(
-        querySettings.values.map((v) => [v.setting, v])
-      ),
-    [querySettings]
-  );
-
   // jsonData comes from provisioning or the HTTP API as well as this editor,
   // so it can hold anything: a non-array, or entries that are not objects.
   // The backend rejects the data source for those and they cannot be shown
@@ -184,7 +183,7 @@ export function ConfigEditor(props: Props) {
       }
     }
     return errors;
-  }, [storedSettings, querySettingDefinitions]);
+  }, [storedSettings]);
 
   const getDefaultPort = (protocol: Protocol, secure: boolean) =>
     secure
