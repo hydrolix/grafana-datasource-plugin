@@ -6,7 +6,11 @@ import { Box, Collapse, Input, Select, Stack, useStyles2 } from "@grafana/ui";
 import { useToggle } from "react-use";
 import { GrafanaTheme2 } from "@grafana/data";
 import { css } from "@emotion/css";
-import { QuerySetting } from "../types";
+import { QuerySetting, QuerySettingDefinition } from "../types";
+
+type SettingRow = QuerySetting & {
+  type: QuerySettingDefinition["type"] | undefined;
+};
 
 interface Props {
   onSettingsChange: (settings: QuerySetting[]) => void;
@@ -16,18 +20,22 @@ interface Props {
 export function QuerySettings({ settings, onSettingsChange }: Props) {
   const styles = useStyles2(getStyles);
   const [isOpen, toggleOpen] = useToggle(false);
+  // A Map, not an object: a stored name such as "constructor" must not
+  // resolve to an Object.prototype member.
   const settingTypes = useMemo(
     () =>
-      labels.components.querySettings.values.reduce((acc, current) => {
-        acc[current.setting] = current.type;
-        return acc;
-      }, {} as { [setting: string]: string }),
+      new Map<string, QuerySettingDefinition["type"]>(
+        labels.components.querySettings.values.map((definition) => [
+          definition.setting,
+          definition.type,
+        ])
+      ),
     []
   );
-  const [settingsArray, setSettingsArray] = useState(
+  const [settingsArray, setSettingsArray] = useState<SettingRow[]>(
     settings.map((setting) => ({
       ...setting,
-      type: settingTypes[setting.setting],
+      type: settingTypes.get(setting.setting),
     }))
   );
   const options = useMemo(() => {
@@ -46,7 +54,7 @@ export function QuerySettings({ settings, onSettingsChange }: Props) {
   }, [settingsArray]);
 
   const updateSettings = useCallback(
-    (settings: Array<{ setting: string; value: string; type: string }>) => {
+    (settings: SettingRow[]) => {
       setSettingsArray(settings);
       onSettingsChange(settings);
     },
@@ -55,7 +63,7 @@ export function QuerySettings({ settings, onSettingsChange }: Props) {
   const newSetting = useCallback(() => {
     updateSettings([
       ...settingsArray,
-      { setting: "", value: "", type: "string" },
+      { setting: "", value: "", type: undefined },
     ]);
   }, [settingsArray, updateSettings]);
 
@@ -65,7 +73,7 @@ export function QuerySettings({ settings, onSettingsChange }: Props) {
       copy[index] = {
         setting: setting,
         value: defaultValueFor(setting),
-        type: settingTypes[setting],
+        type: settingTypes.get(setting),
       };
       updateSettings(copy);
     },
@@ -96,60 +104,64 @@ export function QuerySettings({ settings, onSettingsChange }: Props) {
     [settingsArray, updateSettings]
   );
 
-  const settingInput = (setting: {
-    setting: string;
-    value: string;
-    type: string;
-  }) => {
-    if (setting.type === "boolean") {
-      return (
-        <Select
-          width={10}
-          options={[
-            { value: "1", label: "Yes" },
-            { value: "0", label: "No" },
-          ]}
-          onChange={(v) => onValueUpdate(setting.setting, v.value ?? "")}
-          value={setting.value ?? "0"}
-        ></Select>
-      );
-    } else if (setting.type === "textarea") {
-      return (
-        <Input
-          name={setting.setting}
-          width={80}
-          value={setting.value ?? ""}
-          onChange={(e) =>
-            onValueUpdate(setting.setting, e.currentTarget.value)
-          }
-          aria-label={setting.setting}
-        />
-      );
-    } else if (setting.type === "number") {
-      return (
-        <Input
-          name={setting.setting}
-          width={20}
-          value={setting.value ?? ""}
-          onChange={(e) =>
-            onValueUpdate(setting.setting, e.currentTarget.value)
-          }
-          aria-label={setting.setting}
-        />
-      );
-    } else {
-      return (
-        <Input
-          name={setting.setting}
-          width={40}
-          value={setting.value ?? ""}
-          onChange={(e) =>
-            onValueUpdate(setting.setting, e.currentTarget.value)
-          }
-          aria-label={setting.setting}
-        />
-      );
+  const settingInput = (setting: SettingRow) => {
+    switch (setting.type) {
+      case "boolean":
+        return (
+          <Select
+            width={10}
+            options={[
+              { value: "1", label: "Yes" },
+              { value: "0", label: "No" },
+            ]}
+            onChange={(v) => onValueUpdate(setting.setting, v.value ?? "")}
+            value={setting.value ?? "0"}
+          ></Select>
+        );
+      case "textarea":
+        return (
+          <Input
+            name={setting.setting}
+            width={80}
+            value={setting.value ?? ""}
+            onChange={(e) =>
+              onValueUpdate(setting.setting, e.currentTarget.value)
+            }
+            aria-label={setting.setting}
+          />
+        );
+      case "number":
+        return (
+          <Input
+            name={setting.setting}
+            width={20}
+            value={setting.value ?? ""}
+            onChange={(e) =>
+              onValueUpdate(setting.setting, e.currentTarget.value)
+            }
+            aria-label={setting.setting}
+          />
+        );
+      case "text":
+      case "duration":
+      // A blank "new setting" row, or a saved setting this plugin version
+      // does not define.
+      case undefined:
+        break;
+      default:
+        // Compile-time only: a new setting type has to pick its input above.
+        // A type that gets past the union still renders the text input.
+        setting.type satisfies never;
     }
+    return (
+      <Input
+        name={setting.setting}
+        width={40}
+        value={setting.value ?? ""}
+        onChange={(e) => onValueUpdate(setting.setting, e.currentTarget.value)}
+        aria-label={setting.setting}
+      />
+    );
   };
 
   return (
