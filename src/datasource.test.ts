@@ -190,6 +190,28 @@ describe("HdxDataSource", () => {
       ]);
     });
 
+    it("should drop NaN but keep infinities", async () => {
+      getKeysMock.mockReturnValue(
+        Promise.resolve([
+          { text: "key1", value: "key1", type: "Float64" },
+        ] as AdHocFilterKeys[])
+      );
+      queryMock.mockReturnValue(
+        of({
+          data: [
+            toDataFrame({
+              fields: [{ values: [1, NaN, 0, Infinity, -Infinity] }],
+            }),
+          ],
+        })
+      );
+      let values = await datasource.getTagValues({ key: "key1", filters: [] });
+
+      expect(values).toEqual(
+        [1, 0, Infinity, -Infinity].map((v) => ({ text: v, value: v }))
+      );
+    });
+
     it("should append synthetic null for a Nullable column type even without null rows", async () => {
       getKeysMock.mockReturnValue(
         Promise.resolve([
