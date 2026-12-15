@@ -189,3 +189,50 @@ func TestEachUsersKeyMapExpiresOnItsOwnSchedule(t *testing.T) {
 	assert.Equal(t, 1, reads["bob"], "Bob's entry expires on its own schedule")
 	assert.NotContains(t, aliceKeys, "userAgent", "Alice is never served Bob's map")
 }
+
+// panickingTable is a gatedTable whose DESCRIBE panics while panicking is set,
+// as a bug in MutateQueryData or the SQL parser would.
+type panickingTable struct {
+	*gatedTable
+	panicking atomic.Bool
+}
+
+func (p *panickingTable) QueryData(ctx context.Context, req *backend.QueryDataRequest) (*backend.QueryDataResponse, error) {
+	resp, err := p.gatedTable.QueryData(ctx, req)
+	if p.panicking.Load() {
+		panic("cannot plan DESCRIBE (SELECT secret FROM hydro.logs)")
+	}
+	return resp, err
+}
+
+// The shared lookup runs on singleflight's goroutine, out of reach of the
+// recovers in sqlds and the SDK, and singleflight re-panics it where nothing
+// can recover it. A panic there must fail the callers, not end the plugin.
+func TestAPanickingKeyLookupFailsItsCallersNotThePlugin(t *testing.T) {
+	table := &panickingTable{gatedTable: newGatedTable()}
+	table.panicking.Store(true)
+	p := NewMetadataProvider(table)
+
+	const callers = 2
+	errs := make([]error, callers)
+	var wg sync.WaitGroup
+	wg.Go(func() { _, errs[0] = p.GetKeys(context.Background(), nil, "hydro.logs") })
+	<-table.started
+	wg.Go(func() { _, errs[1] = p.GetKeys(context.Background(), nil, "hydro.logs") })
+	time.Sleep(50 * time.Millisecond) // let the second caller join the flight
+	close(table.gate)
+	wg.Wait()
+
+	assert.Equal(t, int32(1), table.calls.Load(), "both callers waited on one lookup")
+	for _, err := range errs {
+		require.ErrorIs(t, err, errKeyLookupPanicked, "every waiter gets the failure")
+		assert.NotContains(t, err.Error(), "SELECT secret", "the panic value stays in the server log")
+	}
+	assert.Nil(t, peekKeys(p, "hydro.logs"), "a failure is not stored")
+
+	table.panicking.Store(false)
+	keys, err := p.GetKeys(context.Background(), nil, "hydro.logs")
+	require.NoError(t, err, "the next miss reads again")
+	assert.Equal(t, map[string]string{"UA": "String"}, keys)
+	assert.Equal(t, int32(2), table.calls.Load())
+}

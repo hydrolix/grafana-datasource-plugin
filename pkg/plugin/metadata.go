@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"github.com/hydrolix/plugin/pkg/identity"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -48,6 +49,11 @@ var (
 	// fewer than two columns (name + type) — the ad-hoc filter macro
 	// needs both to operate.
 	ErrAdHocKeysNotFound = backend.PluginError(errors.New("adHocFilter keys not found"))
+	// errKeyLookupPanicked is what every caller of a shared column lookup
+	// gets when the lookup panics. The panic value can carry the panel's SQL,
+	// so it goes to the server log, not into the error. No error source on the
+	// sentinel; GetKeys adds the plugin classification on the wrapper.
+	errKeyLookupPanicked = errors.New("ad hoc filter column lookup failed unexpectedly")
 )
 
 // metadataDS is the narrow surface MetadataProvider needs from the wrapper.
@@ -61,13 +67,13 @@ type metadataDS interface {
 
 // MetadataProvider caches primary-key lookups and column-type maps, per
 // (forwarded identity, database, table) and (forwarded identity, CTE). The
-// primary-key cache uses ttlcache with a 1-hour TTL — matches the connection
-// cache (C3) and the fork's hardcoded choice. The column-type map expires
-// sooner, and on a fixed schedule: see adHocKeysTTL.
+// primary-key cache uses ttlcache with a 1-hour TTL, matching
+// connectionCacheTTL. The column-type map expires sooner, and on a fixed
+// schedule: see adHocKeysTTL.
 //
-// Schema queries are issued through ds.QueryData(...), so they participate
-// in OAuth-keyed pooling (C4) and the TTL connection cache (C3) identically
-// to user-driven panel queries.
+// Schema queries are issued through ds.QueryData(...), so they use the same
+// per-user connection pool, and the same connectionCacheTTL, as user-driven
+// panel queries.
 type MetadataProvider struct {
 	ds        metadataDS
 	pkCache   *ttlcache.Cache[string, string]
@@ -200,10 +206,30 @@ func (p *MetadataProvider) GetKeys(ctx context.Context, headers http.Header, cte
 		return entry.Value(), nil
 	}
 
+	// Parsed on the caller's goroutine, before the lookup is shared: a bad
+	// CTE fails only its own caller, and a parser panic stays where the
+	// caller's recovers can catch it.
+	sql, err := buildDescribeSQL(cte)
+	if err != nil {
+		return nil, err
+	}
+
 	// When an entry expires, every filtered panel on the dashboard misses at
 	// once. Keyed on the per-user cache key, so one person's DESCRIBE never
 	// answers another's.
-	ch := p.keyFlight.DoChan(cacheKey, func() (any, error) {
+	ch := p.keyFlight.DoChan(cacheKey, func() (result any, err error) {
+		// The flight runs on singleflight's goroutine, where no upstream
+		// recover reaches, and singleflight re-panics a panic where nothing
+		// can catch it, ending the plugin process. MutateQueryData runs here
+		// before sqlds's per-query recover does. Turn a panic into an error
+		// for every waiter; it is not stored, so the next miss reads again.
+		defer func() {
+			if r := recover(); r != nil {
+				log.DefaultLogger.Error("MetadataProvider: key lookup panicked",
+					"cte", cte, "panic", r, "stack", string(debug.Stack()))
+				result, err = nil, backend.PluginError(errKeyLookupPanicked)
+			}
+		}()
 		// A caller that missed can arrive only after the flight that refilled
 		// the entry has finished, which starts a new flight.
 		if entry := p.keyCache.Get(cacheKey); entry != nil {
@@ -215,7 +241,7 @@ func (p *MetadataProvider) GetKeys(ctx context.Context, headers http.Header, cte
 		// forwarded identity that rides on the context.
 		flightCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keysFlightCeiling)
 		defer cancel()
-		keys, err := p.QueryKeys(flightCtx, headers, cte)
+		keys, err := p.describeKeys(flightCtx, headers, sql)
 		if err != nil {
 			return nil, err
 		}
@@ -313,6 +339,12 @@ func (p *MetadataProvider) QueryKeys(ctx context.Context, headers http.Header, c
 	if err != nil {
 		return nil, err
 	}
+	return p.describeKeys(ctx, headers, sql)
+}
+
+// describeKeys runs a DESCRIBE statement built by buildDescribeSQL and
+// assembles the column-name → column-type map.
+func (p *MetadataProvider) describeKeys(ctx context.Context, headers http.Header, sql string) (map[string]string, error) {
 	frame, err := p.executeQuery(ctx, headers, sql, "key_query")
 	if err != nil {
 		return nil, err
