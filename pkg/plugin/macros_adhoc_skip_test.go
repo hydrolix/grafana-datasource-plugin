@@ -87,7 +87,7 @@ func (f *schemaFake) publish(table, column string) {
 
 // filterOn runs $__adHocFilter over macroTable for one filter on key, with a
 // recorder for refID "A" unless rec is nil.
-func filterOn(t *testing.T, p *MetadataProvider, rec *skippedFilters, headers http.Header, macroTable, adHocTable, key string) string {
+func filterOn(t *testing.T, provider *MetadataProvider, rec *skippedFilters, headers http.Header, macroTable, adHocTable, key string) string {
 	t.Helper()
 	ctx := context.Background()
 	if rec != nil {
@@ -98,7 +98,7 @@ func filterOn(t *testing.T, p *MetadataProvider, rec *skippedFilters, headers ht
 		AdHocTable: adHocTable,
 		Headers:    headers,
 	}
-	got, err := AdHocFilterMacro(ctx, query, []string{macroTable}, parser.Pos(0), p)
+	got, err := AdHocFilterMacro(ctx, query, []string{macroTable}, parser.Pos(0), provider)
 	require.NoError(t, err)
 	return got
 }
@@ -176,11 +176,11 @@ func TestEachUserIsCheckedAgainstTheirOwnColumnMap(t *testing.T) {
 	fake.perUser[bob.Get(backend.OAuthIdentityTokenHeaderName)] = map[string][]string{
 		"db.logs": {"UA", "userAgent"}, "db.other": {"status"},
 	}
-	p := NewMetadataProvider(fake)
+	provider := NewMetadataProvider(fake)
 
 	aliceRec, bobRec := newSkippedFilters(), newSkippedFilters()
-	filterOn(t, p, aliceRec, alice, "db.other", "db.logs", "userAgent")
-	filterOn(t, p, bobRec, bob, "db.other", "db.logs", "userAgent")
+	filterOn(t, provider, aliceRec, alice, "db.other", "db.logs", "userAgent")
+	filterOn(t, provider, bobRec, bob, "db.other", "db.logs", "userAgent")
 
 	aliceKeys, _ := aliceRec.report("A")
 	bobKeys, _ := bobRec.report("A")
@@ -190,12 +190,12 @@ func TestEachUserIsCheckedAgainstTheirOwnColumnMap(t *testing.T) {
 
 func TestANameMissingFromTheAlreadyFetchedMapIsReported(t *testing.T) {
 	fake := newSchemaFake(map[string][]string{"db.logs": {"UA"}, "db.other": {"status"}})
-	p := NewMetadataProvider(fake)
-	filterOn(t, p, newSkippedFilters(), nil, "db.other", "db.logs", "userAgent")
+	provider := NewMetadataProvider(fake)
+	filterOn(t, provider, newSkippedFilters(), nil, "db.other", "db.logs", "userAgent")
 
 	fake.publish("db.logs", "userAgent")
 	rec := newSkippedFilters()
-	filterOn(t, p, rec, nil, "db.other", "db.logs", "userAgent")
+	filterOn(t, provider, rec, nil, "db.other", "db.logs", "userAgent")
 
 	keys, _ := rec.report("A")
 	assert.Equal(t, []string{"userAgent"}, keys, "the check reads the same map the macro does")
@@ -208,9 +208,9 @@ func TestRecordingDoesNotChangeTheSQL(t *testing.T) {
 		{"db.other", "UA"},
 	} {
 		fake := newSchemaFake(map[string][]string{"db.logs": {"UA"}, "db.other": {"status"}})
-		p := NewMetadataProvider(fake)
-		without := filterOn(t, p, nil, nil, tc.macroTable, "db.logs", tc.key)
-		with := filterOn(t, p, newSkippedFilters(), nil, tc.macroTable, "db.logs", tc.key)
+		provider := NewMetadataProvider(fake)
+		without := filterOn(t, provider, nil, nil, tc.macroTable, "db.logs", tc.key)
+		with := filterOn(t, provider, newSkippedFilters(), nil, tc.macroTable, "db.logs", tc.key)
 		assert.Equal(t, without, with, "%s on %s", tc.key, tc.macroTable)
 	}
 }
