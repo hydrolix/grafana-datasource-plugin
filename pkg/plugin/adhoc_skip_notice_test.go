@@ -11,16 +11,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func recordingContext(s *skippedFilters, refID string) context.Context {
-	return withQueryRefID(withSkippedFilters(context.Background(), s), refID)
+func recordingContext(skipped *skippedFilters, refID string) context.Context {
+	return withQueryRefID(withSkippedFilters(context.Background(), skipped), refID)
 }
 
 func TestQueriesRecordConcurrentlyAndSeparately(t *testing.T) {
-	s := newSkippedFilters()
+	skipped := newSkippedFilters()
 	var wg sync.WaitGroup
 	for i := range 20 {
 		wg.Go(func() {
-			rec := filterRecordFrom(recordingContext(s, fmt.Sprintf("Q%d", i)))
+			rec := filterRecordFrom(recordingContext(skipped, fmt.Sprintf("Q%d", i)))
 			rec.missing(fmt.Sprintf("k%d", i), "db.logs")
 			rec.applied("shared")
 		})
@@ -28,20 +28,20 @@ func TestQueriesRecordConcurrentlyAndSeparately(t *testing.T) {
 	wg.Wait()
 
 	for i := range 20 {
-		keys, table := s.report(fmt.Sprintf("Q%d", i))
+		keys, table := skipped.report(fmt.Sprintf("Q%d", i))
 		assert.Equal(t, []string{fmt.Sprintf("k%d", i)}, keys)
 		assert.Equal(t, "db.logs", table)
 	}
 }
 
 func TestAKeyAppliedByAnotherMacroIsNotReported(t *testing.T) {
-	s := newSkippedFilters()
-	rec := filterRecordFrom(recordingContext(s, "A"))
+	skipped := newSkippedFilters()
+	rec := filterRecordFrom(recordingContext(skipped, "A"))
 	rec.missing("k", "db.logs")
 	rec.missing("other", "db.logs")
 	rec.applied("k")
 
-	keys, _ := s.report("A")
+	keys, _ := skipped.report("A")
 	assert.Equal(t, []string{"other"}, keys)
 }
 
@@ -64,13 +64,13 @@ func TestRecordingWithoutARecorderOrRefIDDoesNothing(t *testing.T) {
 }
 
 func TestMutateQueryPutsTheRefIDOnTheContext(t *testing.T) {
-	h := NewHydrolix()
+	hdx := NewHydrolix()
 	for name, body := range map[string]string{
 		"valid JSON":   `{"rawSql":"SELECT 1"}`,
 		"invalid JSON": `{`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			ctx, _ := h.MutateQuery(context.Background(), backend.DataQuery{RefID: "B", JSON: []byte(body)})
+			ctx, _ := hdx.MutateQuery(context.Background(), backend.DataQuery{RefID: "B", JSON: []byte(body)})
 			refID, ok := ctx.Value(queryRefIDKey{}).(string)
 			require.True(t, ok)
 			assert.Equal(t, "B", refID)

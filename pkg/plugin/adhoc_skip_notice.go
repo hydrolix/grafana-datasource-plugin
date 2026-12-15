@@ -42,12 +42,12 @@ func newSkippedFilters() *skippedFilters {
 }
 
 func (s *skippedFilters) query(refID string) *queryFilters {
-	q := s.queries[refID]
-	if q == nil {
-		q = &queryFilters{applied: map[string]struct{}{}, missing: map[string]struct{}{}}
-		s.queries[refID] = q
+	filters := s.queries[refID]
+	if filters == nil {
+		filters = &queryFilters{applied: map[string]struct{}{}, missing: map[string]struct{}{}}
+		s.queries[refID] = filters
 	}
-	return q
+	return filters
 }
 
 // report answers, for one query, the keys left out everywhere that the ad hoc
@@ -56,26 +56,26 @@ func (s *skippedFilters) query(refID string) *queryFilters {
 func (s *skippedFilters) report(refID string) ([]string, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	q := s.queries[refID]
-	if q == nil {
+	filters := s.queries[refID]
+	if filters == nil {
 		return nil, ""
 	}
 	var keys []string
-	for key := range q.missing {
-		if _, ok := q.applied[key]; !ok {
+	for key := range filters.missing {
+		if _, ok := filters.applied[key]; !ok {
 			keys = append(keys, key)
 		}
 	}
 	slices.Sort(keys)
-	return keys, q.table
+	return keys, filters.table
 }
 
 type skippedFiltersKey struct{}
 
 type queryRefIDKey struct{}
 
-func withSkippedFilters(ctx context.Context, s *skippedFilters) context.Context {
-	return context.WithValue(ctx, skippedFiltersKey{}, s)
+func withSkippedFilters(ctx context.Context, skipped *skippedFilters) context.Context {
+	return context.WithValue(ctx, skippedFiltersKey{}, skipped)
 }
 
 func withQueryRefID(ctx context.Context, refID string) context.Context {
@@ -86,26 +86,26 @@ func withQueryRefID(ctx context.Context, refID string) context.Context {
 // carries no recorder or no refID, as for the /interpolate and /validate
 // resources, and every method on a nil record does nothing.
 type filterRecord struct {
-	s     *skippedFilters
-	refID string
+	skipped *skippedFilters
+	refID   string
 }
 
 func filterRecordFrom(ctx context.Context) *filterRecord {
-	s, _ := ctx.Value(skippedFiltersKey{}).(*skippedFilters)
+	skipped, _ := ctx.Value(skippedFiltersKey{}).(*skippedFilters)
 	refID, ok := ctx.Value(queryRefIDKey{}).(string)
-	if s == nil || !ok {
+	if skipped == nil || !ok {
 		return nil
 	}
-	return &filterRecord{s: s, refID: refID}
+	return &filterRecord{skipped: skipped, refID: refID}
 }
 
 func (r *filterRecord) applied(key string) {
 	if r == nil {
 		return
 	}
-	r.s.mu.Lock()
-	defer r.s.mu.Unlock()
-	r.s.query(r.refID).applied[key] = struct{}{}
+	r.skipped.mu.Lock()
+	defer r.skipped.mu.Unlock()
+	r.skipped.query(r.refID).applied[key] = struct{}{}
 }
 
 // missing records a key the macro left out and the ad hoc table lacks.
@@ -113,11 +113,11 @@ func (r *filterRecord) missing(key, table string) {
 	if r == nil {
 		return
 	}
-	r.s.mu.Lock()
-	defer r.s.mu.Unlock()
-	q := r.s.query(r.refID)
-	q.missing[key] = struct{}{}
-	q.table = table
+	r.skipped.mu.Lock()
+	defer r.skipped.mu.Unlock()
+	filters := r.skipped.query(r.refID)
+	filters.missing[key] = struct{}{}
+	filters.table = table
 }
 
 // attachNotices adds one warning to each query in resp that reported keys.

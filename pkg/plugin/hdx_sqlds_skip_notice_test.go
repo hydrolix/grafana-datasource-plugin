@@ -36,10 +36,10 @@ type memCluster struct {
 	panelQueries atomic.Int32
 }
 
-func (c *memCluster) Connect(context.Context) (driver.Conn, error) { return &memConn{c}, nil }
+func (c *memCluster) Connect(context.Context) (driver.Conn, error) { return &memConn{cluster: c}, nil }
 func (c *memCluster) Driver() driver.Driver                        { return nil }
 
-type memConn struct{ c *memCluster }
+type memConn struct{ cluster *memCluster }
 
 func (m *memConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("not supported") }
 func (m *memConn) Close() error                        { return nil }
@@ -47,13 +47,13 @@ func (m *memConn) Begin() (driver.Tx, error)           { return nil, errors.New(
 
 func (m *memConn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
 	if !strings.HasPrefix(query, "DESCRIBE") {
-		m.c.panelQueries.Add(1)
+		m.cluster.panelQueries.Add(1)
 	}
-	a, err := m.c.answer(query)
+	answer, err := m.cluster.answer(query)
 	if err != nil {
 		return nil, err
 	}
-	return &memRows{answer: a}, nil
+	return &memRows{answer: answer}, nil
 }
 
 type memRows struct {
@@ -104,11 +104,11 @@ func tablesCluster(tables map[string][]string, panel func(sql string) (memAnswer
 		target := strings.ReplaceAll(query, "`", "")
 		for table, names := range tables {
 			if strings.HasSuffix(target, " "+table) {
-				a := memAnswer{columns: []string{"name", "type"}}
+				answer := memAnswer{columns: []string{"name", "type"}}
 				for _, name := range names {
-					a.rows = append(a.rows, []string{name, "String"})
+					answer.rows = append(answer.rows, []string{name, "String"})
 				}
-				return a, nil
+				return answer, nil
 			}
 		}
 		return memAnswer{}, errors.New("unknown table: " + query)
@@ -138,14 +138,14 @@ type panelQuery struct {
 func queryRequest(queries ...panelQuery) *backend.QueryDataRequest {
 	settings := memSettings
 	req := &backend.QueryDataRequest{PluginContext: backend.PluginContext{DataSourceInstanceSettings: &settings}}
-	for _, q := range queries {
+	for _, query := range queries {
 		body, _ := json.Marshal(map[string]any{
-			"rawSql":     q.sql,
-			"format":     q.format,
-			"filters":    []map[string]string{{"key": q.key, "operator": "=", "value": "Mozilla"}},
-			"adHocTable": q.adHocTable,
+			"rawSql":     query.sql,
+			"format":     query.format,
+			"filters":    []map[string]string{{"key": query.key, "operator": "=", "value": "Mozilla"}},
+			"adHocTable": query.adHocTable,
 		})
-		req.Queries = append(req.Queries, backend.DataQuery{RefID: q.refID, JSON: body})
+		req.Queries = append(req.Queries, backend.DataQuery{RefID: query.refID, JSON: body})
 	}
 	return req
 }

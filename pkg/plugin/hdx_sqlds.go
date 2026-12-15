@@ -23,18 +23,15 @@ const connectionCacheTTL = time.Hour
 //
 // The embedded *sqlds.SQLDatasource promotes its public methods (Dispose,
 // GetDBFromQuery, the Interpolator field, …) so call sites continue to use the
-// upstream surface. QueryData and CheckHealth are the wrapper's own: both call
-// the embedded method and adjust what it returns.
+// upstream surface. QueryData and CheckHealth are the wrapper's own. QueryData
+// always calls the embedded method and adds notices to what it returns;
+// CheckHealth calls it only for a datasource that does not forward user
+// identity (see CheckHealth).
 //
 // Settings holds the parsed plugin settings (parsed once at construction).
 // MetadataProvider reads Settings.DefaultDatabase via DefaultDatabase(); a
 // nil Settings indicates parse failure (kept as a foreground error rather
 // than crashing instance construction).
-//
-// CheckHealth uses the bootstrap connection (cached under "<uid>-default"),
-// which means OAuth-only deployments report degraded health unless their
-// bootstrap credentials are valid. Per-user health is out of scope; addressing
-// it requires an upstream hook that does not exist today.
 type HdxSqlDatasource struct {
 	*sqlds.SQLDatasource
 	// Settings is the parsed plugin settings (nil on parse failure).
