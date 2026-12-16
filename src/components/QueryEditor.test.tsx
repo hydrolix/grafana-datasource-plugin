@@ -39,6 +39,9 @@
  *     preparatory panel run.
  *   - Validation (fake timers): debounce, result mapping, failures,
  *     cancellation, stale responses, and what triggers re-validation.
+ *   - Scan estimate (fake timers): the datasource toggle, gating on the
+ *     validation result, minute-snapped range re-estimates, failures and
+ *     stale responses.
  *
  * Not covered here:
  *   - The Query Type Select dropdown change (react-select portal — better
@@ -107,11 +110,14 @@ jest.mock("@grafana/runtime", () => ({
 
 jest.mock("./ValidationBar", () => ({
   ...jest.requireActual("./ValidationBar"),
-  ValidationBar: ({ state }: any) => (
+  ValidationBar: ({ state, estimate }: any) => (
     <div
       data-testid="validation-bar-stub"
       data-status={state.status}
       data-message={state.message ?? ""}
+      data-estimate-status={estimate?.status ?? ""}
+      data-estimate-reason={estimate?.reason ?? ""}
+      data-estimate-rows={estimate?.result?.rows ?? ""}
     />
   ),
 }));
@@ -173,6 +179,14 @@ function makeProps(
     },
     templateSrv: { getVariables: () => [] },
     validateQuery: jest.fn().mockResolvedValue({}),
+    estimateQuery: jest
+      .fn()
+      .mockResolvedValue({
+        rows: 10,
+        partitions: 1,
+        bytes: 100,
+        tier: "cheap",
+      }),
     interpolateQuery: jest.fn().mockResolvedValue({
       originalSql: query.rawSql,
       interpolationId: "1",
@@ -628,6 +642,239 @@ describe("QueryEditor validation", () => {
     await flushDebounce();
 
     expect((props.datasource as any).validateQuery).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("QueryEditor scan estimate", () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+    jest.mocked(logError).mockClear();
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  const bar = () => screen.getByTestId("validation-bar-stub");
+  // Minute-aligned, so a 20-second shift stays inside the same minute.
+  const minuteAligned = 28_333_333 * 60_000;
+  const rangeEndingAt = (to: number) =>
+    makeTimeRange(dateTime(to - 3_600_000), dateTime(to));
+
+  function makeEstimateProps(
+    enabled: boolean | undefined,
+    propOverrides: Partial<Props> = {}
+  ): Props {
+    const props = makeProps(
+      { format: QueryType.Table },
+      { range: rangeEndingAt(minuteAligned), ...propOverrides }
+    );
+    (props.datasource as any).instanceSettings.jsonData.scanEstimate = {
+      enabled,
+      partitionsCheapBelow: 50,
+    };
+    return props;
+  }
+
+  async function flushDebounce() {
+    await act(async () => {
+      jest.advanceTimersByTime(VALIDATION_DEBOUNCE_MS);
+    });
+  }
+
+  // One debounce for validation, then one for the estimate it unlocks.
+  async function flushValidationAndEstimate() {
+    await flushDebounce();
+    await flushDebounce();
+  }
+
+  it.each([undefined, false])(
+    "never estimates when the toggle is %s",
+    async (enabled) => {
+      const props = makeEstimateProps(enabled);
+      render(<QueryEditor {...props} />);
+
+      await flushValidationAndEstimate();
+
+      expect(bar()).toHaveAttribute("data-status", "valid");
+      expect((props.datasource as any).estimateQuery).not.toHaveBeenCalled();
+      expect(bar()).toHaveAttribute("data-estimate-status", "idle");
+    }
+  );
+
+  it("never estimates a query whose validation failed", async () => {
+    const props = makeEstimateProps(true);
+    (props.datasource as any).validateQuery.mockResolvedValue({
+      error: "Missing columns",
+    });
+    render(<QueryEditor {...props} />);
+
+    await flushValidationAndEstimate();
+
+    expect((props.datasource as any).estimateQuery).not.toHaveBeenCalled();
+    expect(bar()).toHaveAttribute("data-estimate-status", "idle");
+  });
+
+  it("never estimates after a validation timeout", async () => {
+    const props = makeEstimateProps(true);
+    (props.datasource as any).validateQuery.mockResolvedValue({
+      warning: "Validation timed out",
+    });
+    render(<QueryEditor {...props} />);
+
+    await flushValidationAndEstimate();
+
+    expect(bar()).toHaveAttribute("data-status", "warning");
+    expect((props.datasource as any).estimateQuery).not.toHaveBeenCalled();
+    expect(bar()).toHaveAttribute("data-estimate-status", "idle");
+  });
+
+  it("never estimates a query that could not be validated", async () => {
+    const props = makeEstimateProps(true);
+    (props.datasource as any).validateQuery.mockRejectedValue(
+      new Error("Bad Gateway")
+    );
+    render(<QueryEditor {...props} />);
+
+    await flushValidationAndEstimate();
+
+    expect(bar()).toHaveAttribute("data-status", "warning");
+    expect((props.datasource as any).estimateQuery).not.toHaveBeenCalled();
+    expect(bar()).toHaveAttribute("data-estimate-status", "idle");
+  });
+
+  it("estimates once after a primary-key warning and shows the result", async () => {
+    const props = makeEstimateProps(true);
+    const datasource = props.datasource as any;
+    datasource.validateQuery.mockResolvedValue({
+      warning: "Primary key not filtered",
+      unfilteredPrimaryKey: true,
+    });
+    render(<QueryEditor {...props} />);
+
+    await flushDebounce();
+    expect(datasource.estimateQuery).not.toHaveBeenCalled();
+    expect(bar()).toHaveAttribute("data-estimate-status", "estimating");
+
+    await flushDebounce();
+
+    expect(datasource.estimateQuery).toHaveBeenCalledTimes(1);
+    const [query, context, requestId] = datasource.estimateQuery.mock.calls[0];
+    expect(query.rawSql).toBe("SELECT 1");
+    expect(context.range).toBe(props.range);
+    expect(typeof requestId).toBe("string");
+    expect(bar()).toHaveAttribute("data-estimate-status", "ready");
+    expect(bar()).toHaveAttribute("data-estimate-rows", "10");
+  });
+
+  it("re-estimates without re-validating when the range moves by two minutes", async () => {
+    const props = makeEstimateProps(true);
+    const datasource = props.datasource as any;
+    datasource.validateQuery.mockResolvedValue({
+      warning: "Primary key not filtered",
+      unfilteredPrimaryKey: true,
+    });
+    const { rerender } = render(<QueryEditor {...props} />);
+    await flushValidationAndEstimate();
+
+    const movedRange = rangeEndingAt(minuteAligned + 120_000);
+    rerender(<QueryEditor {...props} range={movedRange} />);
+    await flushDebounce();
+
+    expect(datasource.validateQuery).toHaveBeenCalledTimes(1);
+    expect(datasource.estimateQuery).toHaveBeenCalledTimes(2);
+    expect(datasource.estimateQuery.mock.calls[1][1].range).toBe(movedRange);
+    expect(datasource.estimateQuery.mock.calls[1][2]).toBe(
+      datasource.estimateQuery.mock.calls[0][2]
+    );
+  });
+
+  it("does not re-estimate for a 20-second move within the same minute", async () => {
+    const props = makeEstimateProps(true);
+    const datasource = props.datasource as any;
+    const { rerender } = render(<QueryEditor {...props} />);
+    await flushValidationAndEstimate();
+
+    rerender(
+      <QueryEditor {...props} range={rangeEndingAt(minuteAligned + 20_000)} />
+    );
+    await flushValidationAndEstimate();
+
+    expect(datasource.estimateQuery).toHaveBeenCalledTimes(1);
+    expect(bar()).toHaveAttribute("data-estimate-status", "ready");
+  });
+
+  it("maps a backend-unavailable result to the unavailable state", async () => {
+    const props = makeEstimateProps(true);
+    (props.datasource as any).estimateQuery.mockResolvedValue({
+      rows: 0,
+      partitions: 0,
+      bytes: 0,
+      unavailable: "catalog access denied",
+    });
+    render(<QueryEditor {...props} />);
+
+    await flushValidationAndEstimate();
+
+    expect(bar()).toHaveAttribute("data-estimate-status", "unavailable");
+    expect(bar()).toHaveAttribute(
+      "data-estimate-reason",
+      "catalog access denied"
+    );
+  });
+
+  it("turns a failed estimate call into unavailable and logs it", async () => {
+    const props = makeEstimateProps(true);
+    const failure = new Error("An error occurred within the plugin");
+    (props.datasource as any).estimateQuery.mockRejectedValue(failure);
+    render(<QueryEditor {...props} />);
+
+    await flushValidationAndEstimate();
+
+    expect(bar()).toHaveAttribute("data-estimate-status", "unavailable");
+    expect(bar()).toHaveAttribute(
+      "data-estimate-reason",
+      "An error occurred within the plugin"
+    );
+    expect(logError).toHaveBeenCalledWith(
+      failure,
+      expect.objectContaining({ source: "query-estimate" })
+    );
+  });
+
+  it("ignores a cancelled estimate", async () => {
+    const props = makeEstimateProps(true);
+    (props.datasource as any).estimateQuery.mockResolvedValue(undefined);
+    render(<QueryEditor {...props} />);
+
+    await flushValidationAndEstimate();
+
+    expect(bar()).toHaveAttribute("data-estimate-status", "estimating");
+    expect(logError).not.toHaveBeenCalled();
+  });
+
+  it("keeps the newer estimate when an older response arrives late", async () => {
+    const props = makeEstimateProps(true);
+    const estimateQuery = (props.datasource as any).estimateQuery;
+    let resolveFirst: (value: object) => void = () => {};
+    estimateQuery
+      .mockImplementationOnce(
+        () => new Promise((resolve) => (resolveFirst = resolve))
+      )
+      .mockResolvedValueOnce({ rows: 20, partitions: 2, bytes: 200 });
+    const { rerender } = render(<QueryEditor {...props} />);
+    await flushValidationAndEstimate();
+
+    rerender(
+      <QueryEditor {...props} range={rangeEndingAt(minuteAligned + 120_000)} />
+    );
+    await flushDebounce();
+    expect(bar()).toHaveAttribute("data-estimate-rows", "20");
+
+    await act(async () =>
+      resolveFirst({ rows: 99, partitions: 9, bytes: 900 })
+    );
+
+    expect(bar()).toHaveAttribute("data-estimate-rows", "20");
   });
 });
 

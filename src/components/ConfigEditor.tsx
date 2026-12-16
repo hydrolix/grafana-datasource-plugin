@@ -760,6 +760,30 @@ export function ConfigEditor(props: Props) {
             />
           </Field>
           <Field
+            data-testid={labels.scanEstimate.testId}
+            label={labels.scanEstimate.label}
+            description={labels.scanEstimate.description}
+          >
+            <Switch
+              id="scanEstimate"
+              className="gf-form"
+              value={jsonData.scanEstimate?.enabled ?? false}
+              aria-label={labels.scanEstimate.label}
+              onChange={(event) =>
+                onOptionsChange({
+                  ...options,
+                  jsonData: {
+                    ...options.jsonData,
+                    scanEstimate: {
+                      ...options.jsonData.scanEstimate,
+                      enabled: event.currentTarget.checked,
+                    },
+                  },
+                })
+              }
+            />
+          </Field>
+          <Field
             data-testid={labels.adHocConditionVariable.testId}
             label={labels.adHocConditionVariable.label}
             description={labels.adHocConditionVariable.description}

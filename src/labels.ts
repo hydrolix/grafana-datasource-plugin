@@ -114,6 +114,12 @@ export default {
           description:
             "Offer a same-type identity alias (client_ip ALIAS cliIP) in the ad hoc filter key list instead of its physical column. Filters on the hidden column keep working and SQL is not rewritten",
         },
+        scanEstimate: {
+          testId: "data-testid hdx_scanEstimate",
+          label: "Scan estimate (experimental)",
+          description:
+            "Show an upper-bound estimate of the rows, partitions and bytes a query scans next to the query validation result, read from partition metadata",
+        },
         adHocConditionVariable: {
           testId: "data-testid hdx_adHocConditionVariable",
           label: "Ad hoc filter values query condition variable name",
@@ -366,5 +372,12 @@ export default {
         },
       ] satisfies readonly QuerySettingDefinition[],
     },
+  },
+  scanEstimate: {
+    tooltip:
+      "Upper bound from partition metadata; the query may read less. Experimental.",
+    unavailable: "Estimate unavailable",
+    estimating: "Estimating…",
+    exceeds: "exceeds hdx_query_max_partitions =",
   },
 };

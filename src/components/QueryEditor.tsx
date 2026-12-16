@@ -9,6 +9,7 @@ import React, {
 import { QueryEditorProps, SelectableValue } from "@grafana/data";
 import { DataSource } from "../datasource";
 import {
+  EstimateState,
   HdxDataSourceOptions,
   HdxQuery,
   InterpolationContext,
@@ -35,10 +36,12 @@ import {
 } from "../editor/timeRangeUtils";
 import { InterpolatedQuery } from "./InterpolatedQuery";
 import { toValidationState, ValidationBar } from "./ValidationBar";
+import { estimateKey, toEstimateState } from "./scanEstimate";
 import { useDebounce } from "react-use";
 import { v4 } from "uuid";
 import { logError } from "@grafana/runtime";
 import {
+  ESTIMATE_QUERY_SOURCE,
   SHOW_INTERPOLATED_QUERY_ERRORS,
   VALIDATION_DEBOUNCE_MS,
 } from "../constants";
@@ -250,6 +253,68 @@ export function QueryEditor(props: Props) {
         : { status: "validating" };
   }
 
+  // Estimates only a valid query or one warned of an unfiltered primary key,
+  // keyed by the minute-snapped range.
+  const estimateEnabled =
+    props.datasource.instanceSettings.jsonData.scanEstimate?.enabled === true;
+  const estimateReady =
+    estimateEnabled &&
+    validation?.key === validationKey &&
+    (validation.state.status === "valid" ||
+      (validation.state.status === "warning" &&
+        validation.state.unfilteredPrimaryKey === true));
+  const currentEstimateKey = estimateKey(validationKey, props.range);
+  const [estimate, setEstimate] = useState<{
+    key: string;
+    state: EstimateState;
+  }>();
+  const latestEstimateKey = useRef(currentEstimateKey);
+  useEffect(() => {
+    latestEstimateKey.current = currentEstimateKey;
+  }, [currentEstimateKey]);
+  const estimateRequestId = useRef(v4());
+  useDebounce(
+    async () => {
+      if (!estimateReady) {
+        return;
+      }
+      const key = currentEstimateKey;
+      let state: EstimateState;
+      try {
+        const result = await props.datasource.estimateQuery(
+          props.query,
+          interpolationContext,
+          estimateRequestId.current
+        );
+        // Cancelled by a newer estimate, which will report instead.
+        if (!result) {
+          return;
+        }
+        state = toEstimateState(result);
+      } catch (caught) {
+        const error =
+          caught instanceof Error ? caught : new Error(String(caught));
+        logError(error, {
+          refId: props.query.refId,
+          source: ESTIMATE_QUERY_SOURCE,
+        });
+        state = { status: "unavailable", reason: error.message };
+      }
+      if (key === latestEstimateKey.current) {
+        setEstimate({ key, state });
+      }
+    },
+    VALIDATION_DEBOUNCE_MS,
+    [currentEstimateKey, estimateReady]
+  );
+  let estimateState: EstimateState = { status: "idle" };
+  if (estimateReady) {
+    estimateState =
+      estimate?.key === currentEstimateKey
+        ? estimate.state
+        : { status: "estimating" };
+  }
+
   // In a Mixed panel props.queries includes other datasources' queries; keep
   // only ours before the cast. A query without a datasource ref can only
   // belong to this editor's datasource.
@@ -273,7 +338,7 @@ export function QueryEditor(props: Props) {
         {({ formatQuery }) => {
           return (
             <div>
-              <ValidationBar state={validationState} />
+              <ValidationBar state={validationState} estimate={estimateState} />
               <div
                 style={{
                   display: "flex",
