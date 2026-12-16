@@ -19,6 +19,6 @@ import (
 // CustomRoutes is the only way api.Routes survive that overwrite.
 func NewDatasource(ctx context.Context, settings backend.DataSourceInstanceSettings) (instancemgmt.Instance, error) {
 	ds := NewHdxSqlDatasource(NewHydrolix(), settings)
-	ds.CustomRoutes = api.Routes(ds.SQLDatasource, ds.Validator)
+	ds.CustomRoutes = api.Routes(ds.SQLDatasource, ds.Validator, ds.Estimator)
 	return ds.NewDatasource(ctx, settings)
 }

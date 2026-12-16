@@ -150,6 +150,46 @@ func Validate(v Validator, responseWriter http.ResponseWriter, req *http.Request
 	})
 }
 
+// Estimator is declared here because pkg/plugin imports pkg/api.
+type Estimator interface {
+	Estimate(ctx context.Context, query models.HdxQuery) (models.EstimateResult, error)
+}
+
+// Estimate reports an unavailable estimate in the response data; the envelope
+// error is only for failing to estimate.
+func Estimate(estimator Estimator, responseWriter http.ResponseWriter, req *http.Request) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			log.DefaultLogger.Error("estimate: recovered panic", "panic", fmt.Sprint(recovered), "stack", string(debug.Stack()))
+			wrapError(responseWriter, fmt.Errorf("internal error while estimating scan: %v", recovered))
+		}
+	}()
+	if estimator == nil {
+		wrapError(responseWriter, errors.New("scan estimate is not configured"))
+		return
+	}
+	var request Request[QueryData]
+	if err := json.NewDecoder(req.Body).Decode(&request); err != nil {
+		wrapError(responseWriter, err)
+		return
+	}
+	hdxQuery, err := toHdxQuery(req, request.Data)
+	if err != nil {
+		wrapError(responseWriter, err)
+		return
+	}
+	result, err := estimator.Estimate(req.Context(), hdxQuery)
+	if err != nil {
+		wrapError(responseWriter, err)
+		return
+	}
+	writeJSON(responseWriter, Response[models.EstimateResult]{
+		false,
+		"",
+		result,
+	})
+}
+
 func toHdxQuery(req *http.Request, data QueryData) (models.HdxQuery, error) {
 	interval, err := time.ParseDuration(data.Interval)
 	if err != nil {
@@ -228,7 +268,7 @@ func writeJSON(rw http.ResponseWriter, v any) {
 	_, _ = rw.Write(marshal)
 }
 
-func Routes(ds *sqlds.SQLDatasource, v Validator) map[string]func(http.ResponseWriter, *http.Request) {
+func Routes(ds *sqlds.SQLDatasource, validator Validator, estimator Estimator) map[string]func(http.ResponseWriter, *http.Request) {
 	return map[string]func(http.ResponseWriter, *http.Request){
 		"/ast": AST,
 		"/interpolate": func(writer http.ResponseWriter, request *http.Request) {
@@ -236,7 +276,10 @@ func Routes(ds *sqlds.SQLDatasource, v Validator) map[string]func(http.ResponseW
 		},
 		"/macroCTE": MacroCTEs,
 		"/validate": func(writer http.ResponseWriter, request *http.Request) {
-			Validate(v, writer, request)
+			Validate(validator, writer, request)
+		},
+		"/estimate": func(writer http.ResponseWriter, request *http.Request) {
+			Estimate(estimator, writer, request)
 		},
 	}
 }

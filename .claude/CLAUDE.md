@@ -164,6 +164,14 @@ Host Go picks up the wrong toolchain. See `build-plugin`.
   only when the column itself is unfiltered. Query problems go in the response
   `data`; the envelope `error` is only for failing to validate. The frontend
   expands template variables, including the panel's `scopedVars`, first.
+- The experimental `/estimate` resource (`ScanEstimator`) sums each table's
+  `table#.catalog` aggregate over the query's own primary-key bounds (CTE and
+  subquery bounds count only through allowlisted bodies). It is skipped when
+  any table can't be estimated, and is unavailable, not an error, when the
+  catalog query fails or times out (`hdx_query_catalog_timeout_ms`, default
+  5s). The editor shows it only when `jsonData.scanEstimate.enabled`;
+  thresholds come from `jsonData.scanEstimate`. Decision:
+  `docs/adr/0001-scan-estimate-from-sql-catalog.md`.
 - The HTTP transport chain (`transportFor`, `pkg/plugin/transport.go`) wraps
   clickhouse-go's own `*http.Transport`, bottom up: `refuseRedirects` (on the
   raw transport, so a 3xx is refused before any middleware wraps the body),

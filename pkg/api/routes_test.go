@@ -251,8 +251,8 @@ func TestRoutes_ExposesExpectedKeysAndWiresInterpolate(t *testing.T) {
 	stub := &stubInterpolator{out: "rewritten"}
 	ds := &sqlds.SQLDatasource{Interpolator: stub.Interpolate}
 
-	routes := Routes(ds, &stubValidator{})
-	assert.ElementsMatch(t, []string{"/ast", "/interpolate", "/macroCTE", "/validate"}, keysOf(routes))
+	routes := Routes(ds, &stubValidator{}, &stubEstimator{})
+	assert.ElementsMatch(t, []string{"/ast", "/interpolate", "/macroCTE", "/validate", "/estimate"}, keysOf(routes))
 
 	// Hit /interpolate through the factory-returned closure and confirm the
 	// ds-bound interpolator is the one that runs.
@@ -274,7 +274,7 @@ func TestRoutes_ASTAndMacroCTEAreDirectHandlers(t *testing.T) {
 	// /ast and /macroCTE are package-level functions in the map, not closures.
 	// Driving them via the map exercises the wire-up the plugin's Routes call
 	// installs into sqlds.CustomRoutes.
-	routes := Routes(&sqlds.SQLDatasource{}, &stubValidator{})
+	routes := Routes(&sqlds.SQLDatasource{}, &stubValidator{}, &stubEstimator{})
 
 	{
 		body, _ := json.Marshal(Request[ASTData]{Data: ASTData{Query: "SELECT 1 FROM t"}})
@@ -379,7 +379,7 @@ func TestValidate_MissingValidatorIsReportedAsError(t *testing.T) {
 
 func TestRoutes_WiresValidate(t *testing.T) {
 	stub := &stubValidator{}
-	routes := Routes(&sqlds.SQLDatasource{}, stub)
+	routes := Routes(&sqlds.SQLDatasource{}, stub, &stubEstimator{})
 
 	body, _ := json.Marshal(Request[QueryData]{Data: QueryData{RawSql: "SELECT 1", Interval: "30s"}})
 	rr := httptest.NewRecorder()
@@ -396,4 +396,119 @@ func keysOf(m map[string]func(http.ResponseWriter, *http.Request)) []string {
 		out = append(out, k)
 	}
 	return out
+}
+
+type stubEstimator struct {
+	calls int
+	got   models.HdxQuery
+	out   models.EstimateResult
+	err   error
+}
+
+func (stub *stubEstimator) Estimate(_ context.Context, query models.HdxQuery) (models.EstimateResult, error) {
+	stub.calls++
+	stub.got = query
+	return stub.out, stub.err
+}
+
+type panickingEstimator struct{}
+
+func (panickingEstimator) Estimate(context.Context, models.HdxQuery) (models.EstimateResult, error) {
+	panic("boom")
+}
+
+func estimateHandler(estimator Estimator) http.HandlerFunc {
+	return func(writer http.ResponseWriter, request *http.Request) { Estimate(estimator, writer, request) }
+}
+
+func TestEstimate_HappyPathForwardsQueryAndReturnsResult(t *testing.T) {
+	stub := &stubEstimator{out: models.EstimateResult{Rows: 10, Partitions: 2, Bytes: 4096}}
+	body := Request[QueryData]{Data: QueryData{
+		RawSql:        "SELECT 1 FROM t",
+		Round:         "1m",
+		Filters:       []models.AdHocFilter{{Key: "host", Operator: "=", Value: "prod-1"}},
+		Range:         Range{From: rangeFrom, To: rangeTo},
+		Interval:      "30s",
+		QuerySettings: []models.QuerySetting{{Setting: "max_threads", Value: "4"}},
+	}}
+	raw, err := json.Marshal(body)
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(string(raw)))
+	req.Header.Set("Authorization", "Bearer token")
+	rr := httptest.NewRecorder()
+	Estimate(stub, rr, req)
+
+	resp := decodeResponse[models.EstimateResult](t, rr)
+	assert.False(t, resp.Error)
+	assert.Equal(t, stub.out, resp.Data)
+
+	require.Equal(t, 1, stub.calls)
+	assert.Equal(t, "SELECT 1 FROM t", stub.got.RawSQL)
+	assert.Equal(t, "1m", stub.got.Round)
+	assert.Equal(t, body.Data.Filters, stub.got.Filters)
+	assert.Equal(t, body.Data.QuerySettings, stub.got.QuerySettings)
+	assert.Equal(t, 30*time.Second, stub.got.Interval)
+	assert.Equal(t, rangeFrom, stub.got.TimeRange.From)
+	assert.Equal(t, rangeTo, stub.got.TimeRange.To)
+	assert.Equal(t, "Bearer token", stub.got.Headers.Get("Authorization"))
+}
+
+func TestEstimate_BadIntervalIsReportedAsError(t *testing.T) {
+	stub := &stubEstimator{}
+	rr := postJSON(t, estimateHandler(stub),
+		Request[QueryData]{Data: QueryData{RawSql: "SELECT 1", Interval: "not-a-duration"}})
+
+	resp := decodeResponse[any](t, rr)
+	assert.True(t, resp.Error)
+	assert.Contains(t, resp.ErrorMessage, "not-a-duration")
+	assert.Zero(t, stub.calls)
+}
+
+func TestEstimate_InvalidJSONIsReportedAsError(t *testing.T) {
+	rr := httptest.NewRecorder()
+	Estimate(&stubEstimator{}, rr, httptest.NewRequest(http.MethodPost, "/", strings.NewReader("not-json")))
+
+	resp := decodeResponse[any](t, rr)
+	assert.True(t, resp.Error)
+	assert.NotEmpty(t, resp.ErrorMessage)
+}
+
+func TestEstimate_EstimatorErrorIsReportedAsError(t *testing.T) {
+	rr := postJSON(t, estimateHandler(&stubEstimator{err: context.Canceled}),
+		Request[QueryData]{Data: QueryData{RawSql: "SELECT 1", Interval: "30s"}})
+
+	resp := decodeResponse[any](t, rr)
+	assert.True(t, resp.Error)
+	assert.Equal(t, context.Canceled.Error(), resp.ErrorMessage)
+}
+
+func TestEstimate_PanicIsReportedAsError(t *testing.T) {
+	rr := postJSON(t, estimateHandler(panickingEstimator{}),
+		Request[QueryData]{Data: QueryData{RawSql: "SELECT 1", Interval: "30s"}})
+
+	resp := decodeResponse[any](t, rr)
+	assert.True(t, resp.Error)
+	assert.Equal(t, "internal error while estimating scan: boom", resp.ErrorMessage)
+}
+
+func TestEstimate_MissingEstimatorIsReportedAsError(t *testing.T) {
+	rr := postJSON(t, estimateHandler(nil),
+		Request[QueryData]{Data: QueryData{RawSql: "SELECT 1", Interval: "30s"}})
+
+	resp := decodeResponse[any](t, rr)
+	assert.True(t, resp.Error)
+	assert.Equal(t, "scan estimate is not configured", resp.ErrorMessage)
+}
+
+func TestRoutes_WiresEstimate(t *testing.T) {
+	stub := &stubEstimator{}
+	routes := Routes(&sqlds.SQLDatasource{}, &stubValidator{}, stub)
+
+	body, _ := json.Marshal(Request[QueryData]{Data: QueryData{RawSql: "SELECT 1", Interval: "30s"}})
+	rr := httptest.NewRecorder()
+	routes["/estimate"](rr, httptest.NewRequest(http.MethodPost, "/estimate", strings.NewReader(string(body))))
+
+	assert.Equal(t, 1, stub.calls, "estimate closure should dispatch to the injected Estimator")
+	resp := decodeResponse[models.EstimateResult](t, rr)
+	assert.False(t, resp.Error)
 }
