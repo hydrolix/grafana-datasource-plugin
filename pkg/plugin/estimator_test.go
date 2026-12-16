@@ -1,0 +1,272 @@
+package plugin
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/grafana/grafana-plugin-sdk-go/backend"
+	"github.com/grafana/grafana-plugin-sdk-go/data"
+	"github.com/hydrolix/plugin/pkg/plugin/models"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// estimateFixture fakes the PK lookup, the alias DESCRIBE and the catalog
+// query, recording requests.
+type estimateFixture struct {
+	mu       sync.Mutex
+	requests []*backend.QueryDataRequest
+	// catalogFn answers a catalog query by its SQL.
+	catalogFn func(ctx context.Context, sql string) (catalogCounts, error)
+	// nullSums answers rows and bytes as NULL, as Nullable sum() columns do.
+	nullSums bool
+}
+
+func (fixture *estimateFixture) queryData(ctx context.Context, req *backend.QueryDataRequest) (*backend.QueryDataResponse, error) {
+	fixture.mu.Lock()
+	fixture.requests = append(fixture.requests, req)
+	fixture.mu.Unlock()
+
+	dataQuery := req.Queries[0]
+	switch dataQuery.RefID {
+	case "pk_query":
+		return respondWith(frameOf([]string{"ts"}), dataQuery.RefID), nil
+	case "alias_query":
+		return respondWith(frameOf([]string{"ts"}, []string{"DateTime"}, []string{""}, []string{""}), dataQuery.RefID), nil
+	case "scan_estimate":
+		var payload map[string]any
+		if err := json.Unmarshal(dataQuery.JSON, &payload); err != nil {
+			return nil, err
+		}
+		counts, err := fixture.catalogFn(ctx, payload["rawSql"].(string))
+		if err != nil {
+			return &backend.QueryDataResponse{Responses: map[string]backend.DataResponse{dataQuery.RefID: {Error: err}}}, nil
+		}
+		// ClickHouse count() and sum() of UInt64 columns arrive as uint64.
+		if fixture.nullSums {
+			frame := data.NewFrame("",
+				data.NewField("partitions", nil, []uint64{counts.partitions}),
+				data.NewField("rows", nil, []*uint64{nil}),
+				data.NewField("bytes", nil, []*uint64{nil}))
+			return respondWith(frame, dataQuery.RefID), nil
+		}
+		frame := data.NewFrame("",
+			data.NewField("partitions", nil, []uint64{counts.partitions}),
+			data.NewField("rows", nil, []uint64{counts.rows}),
+			data.NewField("bytes", nil, []uint64{counts.bytes}))
+		return respondWith(frame, dataQuery.RefID), nil
+	}
+	return nil, errors.New("unexpected query " + dataQuery.RefID)
+}
+
+func (fixture *estimateFixture) catalogRequests() []*backend.QueryDataRequest {
+	fixture.mu.Lock()
+	defer fixture.mu.Unlock()
+	var out []*backend.QueryDataRequest
+	for _, req := range fixture.requests {
+		if req.Queries[0].RefID == "scan_estimate" {
+			out = append(out, req)
+		}
+	}
+	return out
+}
+
+// concurrentDS is a metadataDS safe for the estimator's parallel queries,
+// which fakeMetadataDS's unsynchronized bookkeeping is not.
+type concurrentDS struct {
+	queryDataFn func(ctx context.Context, req *backend.QueryDataRequest) (*backend.QueryDataResponse, error)
+}
+
+func (ds *concurrentDS) QueryData(ctx context.Context, req *backend.QueryDataRequest) (*backend.QueryDataResponse, error) {
+	return ds.queryDataFn(ctx, req)
+}
+func (*concurrentDS) InstanceSettings() backend.DataSourceInstanceSettings {
+	return backend.DataSourceInstanceSettings{}
+}
+func (*concurrentDS) DefaultDatabase() string { return "db" }
+
+func newTestEstimator(fixture *estimateFixture) *ScanEstimator {
+	md := NewMetadataProvider(&concurrentDS{queryDataFn: fixture.queryData})
+	return NewScanEstimator(NewHdxInterpolator(md, Macros), md, models.DefaultScanEstimateSettings())
+}
+
+func countsByTable(counts map[string]catalogCounts) func(context.Context, string) (catalogCounts, error) {
+	return func(_ context.Context, sql string) (catalogCounts, error) {
+		for table, result := range counts {
+			if strings.Contains(sql, "`"+table+"#.catalog`") {
+				return result, nil
+			}
+		}
+		return catalogCounts{}, errors.New("unexpected catalog query " + sql)
+	}
+}
+
+func TestEstimate_SumsTablesAndRates(t *testing.T) {
+	fixture := &estimateFixture{catalogFn: countsByTable(map[string]catalogCounts{
+		"a": {3, 1000, 1 << 30},
+		"b": {200, 5000, 1 << 30},
+	})}
+	query := validationQuery("SELECT * FROM db.a WHERE ts > now() - 60 UNION ALL SELECT * FROM b WHERE ts > now() - 60")
+	query.QuerySettings = []models.QuerySetting{{Setting: "max_threads", Value: "4"}}
+	query.Headers = http.Header{"Authorization": []string{"Bearer user-token"}}
+
+	result, err := newTestEstimator(fixture).Estimate(context.Background(), query)
+
+	require.NoError(t, err)
+	assert.Equal(t, models.EstimateResult{Rows: 6000, Partitions: 203, Bytes: 2 << 30, Tier: models.TierRisky}, result)
+
+	requests := fixture.catalogRequests()
+	require.Len(t, requests, 2)
+	var sqls []string
+	for _, req := range requests {
+		var payload map[string]any
+		require.NoError(t, json.Unmarshal(req.Queries[0].JSON, &payload))
+		sqls = append(sqls, payload["rawSql"].(string))
+		assert.Equal(t, []any{map[string]any{"setting": "max_threads", "value": "4"}}, payload["querySettings"])
+		assert.Equal(t, "Bearer user-token", req.GetHTTPHeader("Authorization"))
+	}
+	assert.ElementsMatch(t, []string{
+		"SELECT count() AS partitions, sum(rows) AS rows, sum(data_size) AS bytes FROM `db`.`a#.catalog` WHERE (max_timestamp >= (now() - 60))",
+		"SELECT count() AS partitions, sum(rows) AS rows, sum(data_size) AS bytes FROM `b#.catalog` WHERE (max_timestamp >= (now() - 60))",
+	}, sqls)
+}
+
+func TestEstimate_TableReadTwiceIsQueriedOnceAndCountedTwice(t *testing.T) {
+	fixture := &estimateFixture{catalogFn: countsByTable(map[string]catalogCounts{"t": {3, 1000, 1 << 20}})}
+	query := validationQuery("SELECT * FROM t WHERE ts > now() - 60 UNION ALL SELECT * FROM t WHERE ts > now() - 60")
+
+	result, err := newTestEstimator(fixture).Estimate(context.Background(), query)
+
+	require.NoError(t, err)
+	assert.Equal(t, models.EstimateResult{Rows: 2000, Partitions: 6, Bytes: 2 << 20, Tier: models.TierCheap}, result)
+	assert.Len(t, fixture.catalogRequests(), 1)
+}
+
+func TestReadCatalogCounts_MissingValueIsAnError(t *testing.T) {
+	frame := data.NewFrame("",
+		data.NewField("partitions", nil, []uint64{3}),
+		data.NewField("rows", nil, []uint64{}),
+		data.NewField("bytes", nil, []uint64{}))
+
+	_, err := readCatalogCounts(frame)
+
+	assert.Error(t, err)
+}
+
+func TestEstimate_EmptyWindowIsCheap(t *testing.T) {
+	fixture := &estimateFixture{catalogFn: countsByTable(map[string]catalogCounts{"t": {}})}
+
+	result, err := newTestEstimator(fixture).Estimate(context.Background(), validationQuery("SELECT * FROM t WHERE ts > now() - 60"))
+
+	require.NoError(t, err)
+	assert.Equal(t, models.EstimateResult{Tier: models.TierCheap}, result)
+}
+
+func TestEstimate_NullSumsOfAnEmptyWindowAreCheap(t *testing.T) {
+	fixture := &estimateFixture{nullSums: true, catalogFn: countsByTable(map[string]catalogCounts{"t": {}})}
+
+	result, err := newTestEstimator(fixture).Estimate(context.Background(), validationQuery("SELECT * FROM t WHERE ts > now() - 60"))
+
+	require.NoError(t, err)
+	assert.Equal(t, models.EstimateResult{Tier: models.TierCheap}, result)
+}
+
+func TestEstimate_WholeTable(t *testing.T) {
+	fixture := &estimateFixture{catalogFn: countsByTable(map[string]catalogCounts{"t": {5, 10, 100}})}
+
+	result, err := newTestEstimator(fixture).Estimate(context.Background(), validationQuery("SELECT * FROM t"))
+
+	require.NoError(t, err)
+	assert.Equal(t, models.EstimateResult{Rows: 10, Partitions: 5, Bytes: 100, WholeTable: true, Tier: models.TierCheap}, result)
+	requests := fixture.catalogRequests()
+	require.Len(t, requests, 1)
+	assert.NotContains(t, string(requests[0].Queries[0].JSON), "WHERE")
+}
+
+func TestEstimate_OneFailureIsUnavailable(t *testing.T) {
+	fixture := &estimateFixture{catalogFn: func(_ context.Context, sql string) (catalogCounts, error) {
+		if strings.Contains(sql, "`b#.catalog`") {
+			return catalogCounts{}, errors.New("Not enough privileges")
+		}
+		return catalogCounts{3, 1000, 1 << 20}, nil
+	}}
+
+	result, err := newTestEstimator(fixture).Estimate(context.Background(), validationQuery("SELECT * FROM a UNION ALL SELECT * FROM b"))
+
+	require.NoError(t, err)
+	assert.Contains(t, result.Unavailable, "Not enough privileges")
+	assert.Zero(t, result.Rows)
+	assert.Zero(t, result.Partitions)
+	assert.Empty(t, result.Tier)
+}
+
+func TestEstimate_TimeoutFromQuerySetting(t *testing.T) {
+	fixture := &estimateFixture{catalogFn: func(ctx context.Context, _ string) (catalogCounts, error) {
+		<-ctx.Done()
+		return catalogCounts{}, ctx.Err()
+	}}
+	query := validationQuery("SELECT * FROM t")
+	query.QuerySettings = []models.QuerySetting{{Setting: "hdx_query_catalog_timeout_ms", Value: "50"}}
+
+	start := time.Now()
+	result, err := newTestEstimator(fixture).Estimate(context.Background(), query)
+
+	require.NoError(t, err)
+	assert.Equal(t, models.EstimateResult{Unavailable: "timed out"}, result)
+	assert.Less(t, time.Since(start), time.Second)
+}
+
+func TestEstimate_ExceedsMaxPartitions(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		partitions uint64
+		want       uint64
+	}{
+		{"over the limit", 101, 100},
+		{"at the limit", 100, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fixture := &estimateFixture{catalogFn: countsByTable(map[string]catalogCounts{"t": {tt.partitions, 1, 1}})}
+			query := validationQuery("SELECT * FROM t")
+			query.QuerySettings = []models.QuerySetting{{Setting: "hdx_query_max_partitions", Value: "100"}}
+
+			result, err := newTestEstimator(fixture).Estimate(context.Background(), query)
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, result.MaxPartitions)
+		})
+	}
+}
+
+func TestEstimate_SkipsUnestimable(t *testing.T) {
+	for _, sql := range []string{"SELECT * FROM numbers(3)", "SHOW TABLES"} {
+		t.Run(sql, func(t *testing.T) {
+			fixture := &estimateFixture{catalogFn: countsByTable(nil)}
+
+			result, err := newTestEstimator(fixture).Estimate(context.Background(), validationQuery(sql))
+
+			require.NoError(t, err)
+			assert.Equal(t, models.EstimateResult{Skipped: true}, result)
+			assert.Empty(t, fixture.catalogRequests())
+		})
+	}
+}
+
+func TestEstimate_CallerCancelled(t *testing.T) {
+	fixture := &estimateFixture{catalogFn: func(ctx context.Context, _ string) (catalogCounts, error) {
+		<-ctx.Done()
+		return catalogCounts{}, ctx.Err()
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := newTestEstimator(fixture).Estimate(ctx, validationQuery("SELECT * FROM t"))
+
+	assert.ErrorIs(t, err, context.Canceled)
+}
