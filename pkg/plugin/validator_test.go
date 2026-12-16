@@ -388,6 +388,7 @@ func TestValidate_UnfilteredPrimaryKeyWarns(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, res.Error)
 	assert.Equal(t, "Primary key `ts` of `t` not filtered in WHERE; add $__timeFilter() to limit the scan.", res.Warning)
+	assert.True(t, res.UnfilteredPrimaryKey)
 }
 
 // A Hydrolix summary table: the key column is named after its expression and

@@ -77,7 +77,7 @@ func (v *QueryValidator) Validate(ctx context.Context, q models.HdxQuery) (model
 		return models.ValidationResult{}, nil
 	}
 	if tables := unconstrainedPKTables(validateCtx, selectQuery, q.Headers, v.metadataProvider.GetPK, v.metadataProvider.QueryAliases); len(tables) > 0 {
-		return models.ValidationResult{Warning: pkWarning(tables)}, nil
+		return models.ValidationResult{Warning: pkWarning(tables), UnfilteredPrimaryKey: true}, nil
 	}
 	return models.ValidationResult{}, nil
 }
