@@ -40,10 +40,19 @@ export interface DataSourceResponse {
   datapoints: DataPoint[];
 }
 
+export interface ScanEstimateOptions {
+  enabled?: boolean;
+  partitionsCheapBelow?: number;
+  partitionsExpensiveAbove?: number;
+  gibCheapBelow?: number;
+  gibExpensiveAbove?: number;
+}
+
 /**
  * These are options configured for each DataSource instance
  */
 export interface HdxDataSourceOptions extends DataSourceJsonData {
+  scanEstimate?: ScanEstimateOptions;
   /** Opt-in ad-hoc key choices: prefer same-type identity aliases over their physical bases. */
   adHocKeysPreferAliases?: boolean;
   host?: string;
@@ -194,13 +203,35 @@ export interface ValidationResult {
   warning?: string;
   /** Not a single SELECT, so not dry-run. */
   skipped?: boolean;
+  /** The warning is that a primary key is not filtered. */
+  unfilteredPrimaryKey?: boolean;
 }
 
 export type ValidationState =
   | { status: "idle" }
   | { status: "validating" }
   | { status: "valid" }
-  | { status: "error" | "warning"; message: string };
+  | { status: "error"; message: string }
+  | { status: "warning"; message: string; unfilteredPrimaryKey?: boolean };
+
+export type CostTier = "cheap" | "risky" | "expensive";
+
+export interface EstimateResult {
+  skipped?: boolean;
+  unavailable?: string;
+  rows: number;
+  partitions: number;
+  bytes: number;
+  wholeTable?: boolean;
+  tier?: CostTier;
+  maxPartitions?: number;
+}
+
+export type EstimateState =
+  | { status: "idle" }
+  | { status: "estimating" }
+  | { status: "unavailable"; reason: string }
+  | { status: "ready"; result: EstimateResult };
 
 export interface SelectQuery {
   SelectItems: SelectItem[];

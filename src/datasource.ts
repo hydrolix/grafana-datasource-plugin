@@ -38,6 +38,7 @@ import {
   InterpolationResponse,
   QuerySetting,
   ValidationResult,
+  EstimateResult,
 } from "./types";
 import { from, Observable, switchMap } from "rxjs";
 import { map } from "rxjs/operators";
@@ -54,6 +55,7 @@ import {
   SYNTHETIC_EMPTY,
   SYNTHETIC_NULL,
   VALIDATION_QUERY_SOURCE,
+  ESTIMATE_QUERY_SOURCE,
 } from "./constants";
 import { replace } from "./syntheticVariables";
 import { applyConditionalAll } from "./macros/macrosApplier";
@@ -329,37 +331,49 @@ export class DataSource extends DataSourceWithBackend<
     );
   }
 
-  /** Resolves to undefined when cancelled by a newer call. */
-  async validateQuery(
+  /** Request body shared by the validate and estimate resources. */
+  private analysisRequestBody(
     query: HdxQuery,
     context: InterpolationContext,
-    requestId: string
-  ): Promise<ValidationResult | undefined> {
+    querySource: string
+  ) {
+    return {
+      data: {
+        rawSql: this.prepareSql(query.rawSql, context.scopedVars),
+        range: context.range,
+        interval: context.interval,
+        filters: context.filters,
+        round: query.round,
+        querySettings: this.resolveQuerySettings(query, {
+          raw_query: () => query.rawSql,
+          query_source: () => querySource,
+          "panel.id": () => "",
+          "panel.name": () => "",
+          app: () => querySource,
+          ref_id: () => query.refId,
+        }),
+      },
+    };
+  }
+
+  /** Resolves to undefined when cancelled by a newer call. */
+  private async postAnalysis<Result>(
+    resource: string,
+    query: HdxQuery,
+    context: InterpolationContext,
+    requestId: string,
+    querySource: string,
+    failureMessage: string
+  ): Promise<Result | undefined> {
     let response: {
       error: boolean;
       errorMessage?: string;
-      data?: ValidationResult;
+      data?: Result;
     };
     try {
       response = await this.postResource(
-        "validate",
-        {
-          data: {
-            rawSql: this.prepareSql(query.rawSql, context.scopedVars),
-            range: context.range,
-            interval: context.interval,
-            filters: context.filters,
-            round: query.round,
-            querySettings: this.resolveQuerySettings(query, {
-              raw_query: () => query.rawSql,
-              query_source: () => VALIDATION_QUERY_SOURCE,
-              "panel.id": () => "",
-              "panel.name": () => "",
-              app: () => VALIDATION_QUERY_SOURCE,
-              ref_id: () => query.refId,
-            }),
-          },
-        },
+        resource,
+        this.analysisRequestBody(query, context, querySource),
         // The bar shows failures; a toast would fire on every editing pause.
         { requestId, showErrorAlert: false }
       );
@@ -370,12 +384,48 @@ export class DataSource extends DataSourceWithBackend<
       throw new Error(requestErrorMessage(e));
     }
     if (response.error || !response.data) {
-      throw new Error(response.errorMessage || "Query validation failed");
+      throw new Error(response.errorMessage || failureMessage);
     }
-    const { error } = response.data;
+    return response.data;
+  }
+
+  /** Resolves to undefined when cancelled by a newer call. */
+  async validateQuery(
+    query: HdxQuery,
+    context: InterpolationContext,
+    requestId: string
+  ): Promise<ValidationResult | undefined> {
+    const result = await this.postAnalysis<ValidationResult>(
+      "validate",
+      query,
+      context,
+      requestId,
+      VALIDATION_QUERY_SOURCE,
+      "Query validation failed"
+    );
+    if (!result) {
+      return undefined;
+    }
+    const { error } = result;
     return error
-      ? { ...response.data, error: this.beautifier.beautify(error) ?? error }
-      : response.data;
+      ? { ...result, error: this.beautifier.beautify(error) ?? error }
+      : result;
+  }
+
+  /** Resolves to undefined when cancelled by a newer call. */
+  estimateQuery(
+    query: HdxQuery,
+    context: InterpolationContext,
+    requestId: string
+  ): Promise<EstimateResult | undefined> {
+    return this.postAnalysis<EstimateResult>(
+      "estimate",
+      query,
+      context,
+      requestId,
+      ESTIMATE_QUERY_SOURCE,
+      "Scan estimate failed"
+    );
   }
 
   wrapSyntaxError(errorMessage: string, query: string) {
