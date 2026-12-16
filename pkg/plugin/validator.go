@@ -277,7 +277,10 @@ func newSelectGraph(stmt *parser.SelectQuery) selectGraph {
 				}
 			}
 		case *parser.SelectQuery:
-			graph.selects = append(graph.selects, n)
+			// Walk visits EXCEPT and INTERSECT branches twice.
+			if !slices.Contains(graph.selects, n) {
+				graph.selects = append(graph.selects, n)
+			}
 		}
 		return true
 	})
