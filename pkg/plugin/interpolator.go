@@ -167,7 +167,7 @@ func (i *HdxInterpolator) interpolate(ctx context.Context, query *models.HdxQuer
 }
 
 // macroTimeRange is the range the time macros expand to: query's, rounded by
-// its round or else the data source's Default round.
+// its round or else the data source's default round.
 func (i *HdxInterpolator) macroTimeRange(query *models.HdxQuery) backend.TimeRange {
 	round := query.Round
 	if round == "" {

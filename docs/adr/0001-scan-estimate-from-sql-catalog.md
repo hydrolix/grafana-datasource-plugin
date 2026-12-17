@@ -33,21 +33,29 @@ Counts more than the query reads:
 - A table is bounded only by a dashboard time macro (`$__timeFilter`,
   `$__dateFilter`, …) on its primary key in its own SELECT. A hard-coded window,
   any other predicate, a macro inside `OR`, or a macro only in the query that
-  reads a CTE counts the whole table.
+  reads a CTE or FROM subquery counts the whole table.
+- A macro on an ALIAS column whose expression is the key bounds the table only
+  when the alias is declared with the key's type, or as a `Date` or `Date32`,
+  which widens the window as the date macros do. Any other type counts the
+  whole table.
 - An alias that reuses a key name anywhere in the statement stops that bare
   name bounding a table in every SELECT, even where ClickHouse would resolve it
   to the column.
-- Date macros widen their window by two days on each side, to cover the plugin
-  and the cluster reading the date in different timezones.
+- Date macros, and macros on a `Date` alias of the key, widen their window to
+  whole days and two more on each side, to cover the plugin and the cluster
+  reading the date in different timezones.
 - Bytes are the compressed size of whole partitions; the columns a query
   actually reads are not taken into account.
 
 Shows no estimate:
 
 - JOINs of any kind, table functions, a table read through `IN <table>`,
-  `dictGet*` or `joinGet*`, a WITH alias that refers to a later one (ClickHouse
-  allows this), `x IN <WITH expression alias>`, escaped `$$__` macros, and SQL
-  the parser cannot read.
+  `dictGet*`, `dictHas`, `dictIsIn` or `joinGet*`, a WITH alias that refers to a
+  later one (ClickHouse allows this), `x IN <WITH expression alias>`, escaped
+  `$$__` macros, and SQL the parser cannot read.
+- The editor runs the estimate only after `/validate` returns valid or the
+  unfiltered-primary-key warning, so any other warning (including "validation
+  timed out") hides it.
 
 Shows "Estimate unavailable" or a misleading signal:
 
@@ -60,8 +68,8 @@ Shows "Estimate unavailable" or a misleading signal:
   datasource's settings; a limit set on the cluster for a role or user is
   invisible to the plugin.
 - `/validate` and `/estimate` use different rules: a query whose time filter
-  reaches a table only through a CTE's reader passes validation without a
-  warning but gets a whole-table estimate.
+  reaches a table only through the reader of a CTE or FROM subquery passes
+  validation without a warning but gets a whole-table estimate.
 
 Not done yet:
 
@@ -72,7 +80,7 @@ Not done yet:
 - `/estimate` is gated by the editor toggle only; the backend serves it
   whenever called, with the caller's own credentials.
 - The ALIAS-column lookup (an uncached `DESCRIBE`) runs on every estimate in
-  which a macro filters a column other than the key.
+  which a macro filters some other column and none filters the key.
 - Tests are unit tests only; there is no e2e coverage.
 
 ## Considered options

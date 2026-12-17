@@ -6,7 +6,7 @@ export interface KeyedAnalysis<Result, State> {
   /** What is analyzed; a result stored for another key is stale. */
   key: string;
   enabled: boolean;
-  /** Waits this long after the last key change; 0 runs at once. */
+  /** Waits this long after the key or enabled flag last changed; 0 runs at once. */
   debounceMs: number;
   /** Resolves to undefined when cancelled by a newer request. */
   run: (requestId: string) => Promise<Result | undefined>;

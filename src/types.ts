@@ -224,6 +224,7 @@ export interface EstimateResult {
   bytes: number;
   wholeTable?: boolean;
   tier?: CostTier;
+  /** hdx_query_max_partitions; set only when partitions exceeds it. */
   maxPartitions?: number;
 }
 

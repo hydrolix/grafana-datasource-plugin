@@ -28,5 +28,5 @@ The rating of a scan estimate as cheap, risky or expensive: the worse of its par
 _Avoid_: Severity, level, color
 
 **Whole-table scan**:
-A query that reads a table without bounding its primary timestamp, so its scan estimate covers every partition of that table.
+A table read that no dashboard time macro bounds on its primary key, so its scan estimate covers every partition of that table.
 _Avoid_: Full scan, unbounded query
