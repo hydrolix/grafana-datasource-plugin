@@ -3,331 +3,174 @@ package plugin
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"testing"
+	"time"
 
-	"github.com/hydrolix/plugin/pkg/plugin/models"
+	"github.com/grafana/grafana-plugin-sdk-go/backend"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
+// readsRange is the dashboard range the table-read tests use: 1000.4s to 2000.6s.
+var readsRange = backend.TimeRange{
+	From: time.Unix(1000, 400_000_000).UTC(),
+	To:   time.Unix(2000, 600_000_000).UTC(),
+}
+
+// readsWindow is readsRange widened to whole seconds.
+const readsWindow = "max_timestamp >= toDateTime(1000) AND min_timestamp <= toDateTime(2001)"
+
+func tsKey(context.Context, http.Header, string, string) (string, error) { return "ts", nil }
+
 func TestTableReads(t *testing.T) {
-	tsKey := func(context.Context, http.Header, string, string) (string, error) { return "ts", nil }
-	dayAlias := map[string]string{"day": "toStartOfDay(ts)"}
 	tests := []struct {
-		name    string
-		sql     string
-		pk      pkResolver
-		want    []tableRead
-		wantErr error
+		name string
+		sql  string
+		want []tableRead
 	}{
 		{
-			name: "single table",
-			sql:  "SELECT count() FROM t WHERE ts > now() - 60",
-			want: []tableRead{{table: "t", filter: "(max_timestamp >= (now() - 60))"}},
+			name: "time macro on the key",
+			sql:  "SELECT count() FROM t WHERE $__timeFilter(ts)",
+			want: []tableRead{{table: "t", filter: readsWindow}},
 		},
 		{
-			name: "JOIN bounds only the qualified table",
-			sql:  "SELECT * FROM db.a JOIN db.b ON a.id = b.id WHERE a.ts > now()",
-			want: []tableRead{
-				{database: "db", table: "a", filter: "(max_timestamp >= (now()))"},
-				{database: "db", table: "b"},
-			},
+			name: "time macro qualified by the table alias",
+			sql:  "SELECT count() FROM db.t AS x WHERE x.status = 200 AND $__timeFilter(x.ts)",
+			want: []tableRead{{database: "db", table: "t", filter: readsWindow}},
 		},
 		{
-			name: "JOIN ignores a bare key",
-			sql:  "SELECT * FROM a JOIN b ON a.id = b.id WHERE ts > now()",
-			want: []tableRead{{table: "a"}, {table: "b"}},
+			name: "time macro qualified by the table name",
+			sql:  "SELECT count() FROM db.t WHERE $__timeFilter(t.ts)",
+			want: []tableRead{{database: "db", table: "t", filter: readsWindow}},
 		},
 		{
-			name: "JOIN bounds the right table",
-			sql:  "SELECT * FROM a JOIN b ON a.id = b.id WHERE b.ts > now()",
-			want: []tableRead{{table: "a"}, {table: "b", filter: "(max_timestamp >= (now()))"}},
+			name: "millisecond macro in PREWHERE",
+			sql:  "SELECT count() FROM t PREWHERE $__timeFilter_ms(ts) WHERE status = 200",
+			want: []tableRead{{table: "t", filter: readsWindow}},
 		},
 		{
-			name: "JOIN tables qualified by their aliases",
-			sql:  "SELECT * FROM db.a AS x JOIN db.b y ON x.id = y.id WHERE x.ts > now() AND y.ts < now()",
-			want: []tableRead{
-				{database: "db", table: "a", filter: "(max_timestamp >= (now()))"},
-				{database: "db", table: "b", filter: "(min_timestamp <= (now()))"},
-			},
+			name: "argumentless macro filters the key",
+			sql:  "SELECT count() FROM t WHERE $__timeFilter",
+			want: []tableRead{{table: "t", filter: readsWindow}},
 		},
 		{
-			name: "qualifier shared by two JOIN tables bounds neither",
-			sql:  "SELECT * FROM db1.t JOIN db2.t ON db1.t.id = db2.t.id WHERE t.ts > now()",
-			want: []tableRead{{database: "db1", table: "t"}, {database: "db2", table: "t"}},
+			name: "macro with empty parentheses filters the key",
+			sql:  "SELECT count() FROM t WHERE $__timeFilter()",
+			want: []tableRead{{table: "t", filter: readsWindow}},
 		},
 		{
-			name: "comma join walks every table",
-			sql:  "SELECT * FROM a, b JOIN c ON b.id = c.id WHERE c.ts > now()",
-			want: []tableRead{{table: "a"}, {table: "b"}, {table: "c", filter: "(max_timestamp >= (now()))"}},
+			name: "dateTimeFilter on the key",
+			sql:  "SELECT count() FROM t WHERE $__dt(day, ts)",
+			want: []tableRead{{table: "t", filter: readsWindow}},
 		},
 		{
-			name: "JOIN table's qualified key under a SELECT alias of the same name",
-			sql:  "SELECT toStartOfHour(ts) AS ts FROM a JOIN b ON a.id = b.id WHERE a.ts <= toDateTime(2)",
-			want: []tableRead{
-				{table: "a", filter: "((toStartOfHour(min_timestamp) <= (toDateTime(2))) OR (min_timestamp <= (toDateTime(2))))"},
-				{table: "b"},
-			},
-		},
-		{
-			name: "JOIN table's qualified key under a SELECT alias of another expression",
-			sql:  "SELECT intDiv(a.ts, 60) AS ts FROM a JOIN b ON a.id = b.id WHERE a.ts <= toDateTime(2)",
-			want: []tableRead{{table: "a"}, {table: "b"}},
-		},
-		{
-			name: "LEFT JOIN bounds only the left table",
-			sql:  "SELECT * FROM a LEFT OUTER JOIN b ON a.id = b.id WHERE a.ts > now() AND b.ts > now()",
-			want: []tableRead{{table: "a", filter: "(max_timestamp >= (now()))"}, {table: "b"}},
-		},
-		{
-			name: "RIGHT JOIN bounds only the right table",
-			sql:  "SELECT * FROM a GLOBAL ANY RIGHT JOIN b ON a.id = b.id WHERE a.ts > now() AND b.ts > now()",
-			want: []tableRead{{table: "a"}, {table: "b", filter: "(max_timestamp >= (now()))"}},
-		},
-		{
-			name: "FULL JOIN bounds neither table, nor those joined before",
-			sql:  "SELECT * FROM a JOIN b ON a.id = b.id FULL JOIN c ON b.id = c.id WHERE a.ts > now() AND c.ts > now()",
-			want: []tableRead{{table: "a"}, {table: "b"}, {table: "c"}},
-		},
-		{
-			name:    "comma after a JOIN ON hides a table from the parser",
-			sql:     "SELECT * FROM a JOIN b ON a.id = b.id, c",
-			wantErr: errUnestimable,
-		},
-		{
-			name: "ARRAY JOIN keeps only qualified keys",
-			sql:  "SELECT * FROM t ARRAY JOIN arr AS ts WHERE ts > now()",
+			name: "macro on another column reads the whole table",
+			sql:  "SELECT count() FROM t WHERE $__timeFilter(other)",
 			want: []tableRead{{table: "t"}},
 		},
 		{
-			name: "LEFT ARRAY JOIN with a qualified key",
-			sql:  "SELECT * FROM t LEFT ARRAY JOIN arr WHERE t.ts > now()",
-			want: []tableRead{{table: "t", filter: "(max_timestamp >= (now()))"}},
-		},
-		{
-			name: "JOIN subquery is read as its own SELECT",
-			sql:  "SELECT * FROM (SELECT * FROM t WHERE ts > now()) AS s JOIN u ON s.id = u.id WHERE s.ts < now()",
-			want: []tableRead{{table: "u"}, {table: "t", filter: "(max_timestamp >= (now()))"}},
-		},
-		{
-			name: "UNION reads the table once per branch",
-			sql:  "SELECT * FROM t UNION ALL SELECT * FROM t WHERE ts > now()",
-			want: []tableRead{{table: "t"}, {table: "t", filter: "(max_timestamp >= (now()))"}},
-		},
-		{
-			name: "CTE body takes its reader's bound",
-			sql:  "WITH c AS (SELECT * FROM t) SELECT * FROM c WHERE ts > now()",
-			want: []tableRead{{table: "t", filter: "((max_timestamp >= (now())))"}},
-		},
-		{
-			name: "FROM subquery takes its reader's bound",
-			sql:  "SELECT * FROM (SELECT * FROM db.t) WHERE ts > now()",
-			want: []tableRead{{database: "db", table: "t", filter: "((max_timestamp >= (now())))"}},
-		},
-		{
-			name: "SETTINGS turning predicate pushdown off keeps a CTE reader's bound out",
-			sql:  "WITH c AS (SELECT * FROM t) SELECT * FROM c WHERE ts > now() SETTINGS enable_optimize_predicate_expression = 0",
+			name: "macro qualified by another name reads the whole table",
+			sql:  "SELECT count() FROM t WHERE $__timeFilter(u.ts)",
 			want: []tableRead{{table: "t"}},
 		},
 		{
-			name: "SETTINGS turning plan pushdown off keeps a subquery reader's bound out",
-			sql:  "SELECT * FROM (SELECT * FROM t) WHERE ts > now() SETTINGS query_plan_filter_push_down = false",
+			name: "hard-coded range reads the whole table",
+			sql:  "SELECT count() FROM t WHERE ts > now() - INTERVAL 30 DAY",
 			want: []tableRead{{table: "t"}},
 		},
 		{
-			name: "SETTINGS turning predicate pushdown off keeps a table's own bound",
-			sql:  "SELECT * FROM t WHERE ts > now() SETTINGS query_plan_filter_push_down = 0",
-			want: []tableRead{{table: "t", filter: "(max_timestamp >= (now()))"}},
+			name: "macro inside OR reads the whole table",
+			sql:  "SELECT count() FROM t WHERE $__timeFilter(ts) OR status = 500",
+			want: []tableRead{{table: "t"}},
 		},
 		{
-			name: "SETTINGS keeping predicate pushdown on",
-			sql:  "SELECT * FROM (SELECT * FROM t) WHERE ts > now() SETTINGS enable_optimize_predicate_expression = 1",
-			want: []tableRead{{table: "t", filter: "((max_timestamp >= (now())))"}},
+			name: "macro only in the outer query of a WITH alias",
+			sql:  "WITH c AS (SELECT * FROM t) SELECT count() FROM c WHERE $__timeFilter(ts)",
+			want: []tableRead{{table: "t"}},
 		},
 		{
-			name: "WITH alias body reading its own name reads the table",
-			sql:  "WITH t AS (SELECT * FROM t WHERE ts > now()) SELECT * FROM t JOIN u ON t.id = u.id",
-			want: []tableRead{{table: "u"}, {table: "t", filter: "(max_timestamp >= (now()))"}},
+			name: "macro only in the outer query of a subquery",
+			sql:  "SELECT count() FROM (SELECT * FROM t) WHERE $__timeFilter(ts)",
+			want: []tableRead{{table: "t"}},
 		},
 		{
-			name: "IN a table reads it whole",
-			sql:  "SELECT * FROM t WHERE ts > now() AND id IN db.u",
-			want: []tableRead{{table: "t", filter: "(max_timestamp >= (now()))"}, {database: "db", table: "u"}},
+			name: "macro inside the WITH alias body",
+			sql:  "WITH c AS (SELECT * FROM t WHERE $__timeFilter(ts)) SELECT count() FROM c",
+			want: []tableRead{{table: "t", filter: readsWindow}},
 		},
 		{
-			name: "NOT IN a table reads it whole",
-			sql:  "SELECT * FROM t WHERE ts > now() AND id NOT IN u",
-			want: []tableRead{{table: "t", filter: "(max_timestamp >= (now()))"}, {table: "u"}},
+			name: "WITH alias read twice runs twice",
+			sql:  "WITH c AS (SELECT * FROM t WHERE $__timeFilter(ts)) SELECT * FROM c UNION ALL SELECT * FROM c",
+			want: []tableRead{{table: "t", filter: readsWindow}, {table: "t", filter: readsWindow}},
 		},
 		{
-			name: "GLOBAL NOT IN a parenthesised table reads it whole",
-			sql:  "SELECT * FROM t WHERE id GLOBAL NOT IN (u)",
+			name: "unread WITH alias reads nothing",
+			sql:  "WITH c AS (SELECT * FROM u) SELECT count() FROM t WHERE $__timeFilter(ts)",
+			want: []tableRead{{table: "t", filter: readsWindow}},
+		},
+		{
+			name: "WITH alias reading an earlier one",
+			sql:  "WITH a AS (SELECT * FROM t), b AS (SELECT * FROM a) SELECT count() FROM b",
+			want: []tableRead{{table: "t"}},
+		},
+		{
+			name: "UNION ALL of two bounded selects",
+			sql:  "SELECT ts FROM t WHERE $__timeFilter(ts) UNION ALL SELECT ts FROM db.u WHERE $__timeFilter(ts)",
+			want: []tableRead{{table: "t", filter: readsWindow}, {database: "db", table: "u", filter: readsWindow}},
+		},
+		{
+			name: "EXCEPT branch counts once",
+			sql:  "SELECT ts FROM t EXCEPT SELECT ts FROM u",
 			want: []tableRead{{table: "t"}, {table: "u"}},
 		},
 		{
-			name: "IN a WITH alias reads its body",
-			sql:  "WITH c AS (SELECT id FROM u WHERE ts > now()) SELECT * FROM t WHERE id IN c",
-			want: []tableRead{{table: "t"}, {table: "u", filter: "(max_timestamp >= (now()))"}},
-		},
-		{
-			name: "function-form IN a table reads it whole",
-			sql:  "SELECT * FROM t WHERE ts > now() AND in(id, u)",
-			want: []tableRead{{table: "t", filter: "(max_timestamp >= (now()))"}, {table: "u"}},
-		},
-		{
-			name: "GLOBAL and NULL function forms of IN",
-			sql:  "SELECT * FROM t WHERE globalNotIn(id, db.u) AND nullIn(id, (v))",
-			want: []tableRead{{table: "t"}, {database: "db", table: "u"}, {table: "v"}},
-		},
-		{
-			name: "EXCEPT branches read once each",
-			sql:  "SELECT * FROM t EXCEPT SELECT * FROM u EXCEPT SELECT * FROM v",
-			want: []tableRead{{table: "t"}, {table: "u"}, {table: "v"}},
-		},
-		{
-			name: "INTERSECT branch reads its IN table once",
-			sql:  "SELECT * FROM t INTERSECT SELECT * FROM u WHERE id IN v",
-			want: []tableRead{{table: "t"}, {table: "u"}, {table: "v"}},
-		},
-		{
-			name: "PASTE JOIN bounds no table",
-			sql:  "SELECT * FROM a PASTE JOIN b WHERE a.ts > now() AND b.ts > now()",
-			want: []tableRead{{table: "a"}, {table: "b"}},
-		},
-		{
-			name:    "IN a system table",
-			sql:     "SELECT * FROM t WHERE id IN system.numbers",
-			wantErr: errUnestimable,
-		},
-		{
-			name:    "joinGet",
-			sql:     "SELECT joinGet('j', 'v', id) FROM t WHERE ts > now()",
-			wantErr: errUnestimable,
-		},
-		{
-			name:    "dictGet",
-			sql:     "SELECT dictGet('d', 'v', id) FROM t",
-			wantErr: errUnestimable,
-		},
-		{
-			name:    "dictHas",
-			sql:     "SELECT * FROM t WHERE dictHas('d', id)",
-			wantErr: errUnestimable,
-		},
-		{
-			name: "UNION branch sees the head's WITH alias",
-			sql: "WITH c AS (SELECT * FROM t) " +
-				"SELECT * FROM c WHERE ts > now() UNION ALL SELECT * FROM c WHERE ts < now()",
-			want: []tableRead{{table: "t", filter: "((max_timestamp >= (now())) OR (min_timestamp <= (now())))"}},
-		},
-		{
-			name:    "WITH alias name read outside its scope",
-			sql:     "SELECT * FROM (WITH c AS (SELECT * FROM t) SELECT * FROM c) AS s JOIN c ON s.id = c.id",
-			wantErr: errUnestimable,
-		},
-		{
-			name:    "WITH alias read before its definition",
-			sql:     "WITH a AS (SELECT * FROM b), b AS (SELECT * FROM t) SELECT * FROM a",
-			wantErr: errUnestimable,
-		},
-		{
-			name:    "IN a WITH alias name outside its scope",
-			sql:     "SELECT * FROM t WHERE id IN c AND id IN (WITH c AS (SELECT id FROM u) SELECT id FROM c)",
-			wantErr: errUnestimable,
-		},
-		{
-			name:    "table function",
-			sql:     "SELECT * FROM numbers(10)",
-			wantErr: errUnestimable,
-		},
-		{
-			name:    "table function in a JOIN",
-			sql:     "SELECT * FROM t JOIN numbers(10) AS n ON t.id = n.number",
-			wantErr: errUnestimable,
-		},
-		{
-			name:    "system table",
-			sql:     "SELECT * FROM system.tables",
-			wantErr: errUnestimable,
-		},
-		{
-			name:    "information schema",
-			sql:     "SELECT * FROM INFORMATION_SCHEMA.TABLES",
-			wantErr: errUnestimable,
-		},
-		{
-			name:    "catalog table",
-			sql:     "SELECT * FROM `t#.catalog`",
-			wantErr: errUnestimable,
-		},
-		{
-			name:    "no table",
-			sql:     "SELECT 1",
-			wantErr: errUnestimable,
-		},
-		{
-			name: "primary key not found",
-			sql:  "SELECT * FROM t",
-			pk: func(context.Context, http.Header, string, string) (string, error) {
-				return "", ErrPrimaryKeyNotFound
-			},
-			wantErr: errUnestimable,
-		},
-		{
-			name: "IN a table without a primary key",
-			sql:  "SELECT * FROM t WHERE id IN u",
-			pk: func(_ context.Context, _ http.Header, _ string, table string) (string, error) {
-				if table == "u" {
-					return "", ErrPrimaryKeyNotFound
-				}
-				return "ts", nil
-			},
-			wantErr: errUnestimable,
-		},
-		{
-			name:    "empty primary key",
-			sql:     "SELECT * FROM t",
-			pk:      func(context.Context, http.Header, string, string) (string, error) { return "", nil },
-			wantErr: errUnestimable,
-		},
-		{
-			name: "primary key is an expression",
-			sql:  "SELECT * FROM t",
-			pk: func(context.Context, http.Header, string, string) (string, error) {
-				return "toStartOfHour(ts), id", nil
-			},
-			wantErr: errUnestimable,
+			name: "scalar and IN subqueries are their own selects",
+			sql: "SELECT (SELECT max(ts) FROM u) FROM t WHERE $__timeFilter(ts) " +
+				"AND id IN (SELECT id FROM v WHERE $__timeFilter(ts))",
+			want: []tableRead{{table: "t", filter: readsWindow}, {table: "u"}, {table: "v", filter: readsWindow}},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			resolvePK := tt.pk
-			if resolvePK == nil {
-				resolvePK = tsKey
-			}
-			resolveAliases := func(context.Context, http.Header, string, string) (map[string]string, error) { return dayAlias, nil }
-			got, err := tableReads(context.Background(), parseSelect(t, tt.sql), nil, nil, resolvePK, resolveAliases)
-			if tt.wantErr != nil {
-				assert.ErrorIs(t, err, tt.wantErr)
-				return
-			}
+			got, err := tableReads(context.Background(), parseSelect(t, tt.sql), readsRange, nil, tsKey, noAliases)
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, got)
 		})
 	}
 }
 
-func TestTableReads_PrimaryKeyLookupErrorIsReturned(t *testing.T) {
-	denied := errors.New("denied")
-	resolvePK := func(context.Context, http.Header, string, string) (string, error) { return "", denied }
-	noAliases := func(context.Context, http.Header, string, string) (map[string]string, error) { return nil, nil }
-	_, err := tableReads(context.Background(), parseSelect(t, "SELECT * FROM t"), nil, nil, resolvePK, noAliases)
-	assert.ErrorIs(t, err, denied)
-	assert.NotErrorIs(t, err, errUnestimable)
+func TestTableReads_DateMacrosWidenToWholeDays(t *testing.T) {
+	timeRange := backend.TimeRange{
+		From: time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC),
+		To:   time.Date(2026, 12, 17, 3, 0, 0, 0, time.UTC),
+	}
+	dayWindow := fmt.Sprintf("max_timestamp >= toDateTime(%d) AND min_timestamp <= toDateTime(%d)",
+		time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC).Unix(), time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC).Unix())
+	secondWindow := fmt.Sprintf("max_timestamp >= toDateTime(%d) AND min_timestamp <= toDateTime(%d)",
+		timeRange.From.Unix(), timeRange.To.Unix())
+	tests := []struct {
+		sql  string
+		want string
+	}{
+		{"SELECT count() FROM t WHERE $__dateFilter(ts)", dayWindow},
+		{"SELECT count() FROM t WHERE $__dateTimeFilter(ts, other)", dayWindow},
+		{"SELECT count() FROM t WHERE $__dateTimeFilter(ts, ts)", secondWindow},
+	}
+	for _, tt := range tests {
+		t.Run(tt.sql, func(t *testing.T) {
+			got, err := tableReads(context.Background(), parseSelect(t, tt.sql), timeRange, nil, tsKey, noAliases)
+			require.NoError(t, err)
+			assert.Equal(t, []tableRead{{table: "t", filter: tt.want}}, got)
+		})
+	}
 }
 
-func TestTableReads_AliasLookup(t *testing.T) {
+func TestTableReads_SummaryTableKeyAlias(t *testing.T) {
+	summaryKey := func(context.Context, http.Header, string, string) (string, error) {
+		return "`toStartOfDay(reqTimeSec)`", nil
+	}
 	tests := []struct {
 		name      string
 		sql       string
@@ -335,39 +178,41 @@ func TestTableReads_AliasLookup(t *testing.T) {
 		want      []tableRead
 	}{
 		{
-			name:      "key column alone needs no aliases",
-			sql:       "SELECT * FROM t WHERE ts > now()",
+			name:      "macro on the identity alias",
+			sql:       "SELECT count() FROM summary WHERE $__timeFilter(reqTimeSec)",
+			wantCalls: 1,
+			want:      []tableRead{{table: "summary", filter: readsWindow}},
+		},
+		{
+			name:      "macro on the key column itself needs no aliases",
+			sql:       "SELECT count() FROM summary WHERE $__timeFilter(`toStartOfDay(reqTimeSec)`)",
 			wantCalls: 0,
-			want:      []tableRead{{table: "t", filter: "(max_timestamp >= (now()))"}},
+			want:      []tableRead{{table: "summary", filter: readsWindow}},
 		},
 		{
-			name:      "another column looks aliases up",
-			sql:       "SELECT * FROM t WHERE day > today()",
+			name:      "macro on an alias of another expression",
+			sql:       "SELECT count() FROM summary WHERE $__timeFilter(hour)",
 			wantCalls: 1,
-			want:      []tableRead{{table: "t", filter: "(toStartOfDay(max_timestamp) >= (today()))"}},
+			want:      []tableRead{{table: "summary"}},
 		},
 		{
-			name:      "a reader comparing another column looks aliases up",
-			sql:       "WITH c AS (SELECT * FROM t) SELECT * FROM c WHERE day > today()",
-			wantCalls: 1,
-			want:      []tableRead{{table: "t", filter: "((toStartOfDay(max_timestamp) >= (today())))"}},
-		},
-		{
-			name:      "JOIN table compared by qualified alias",
-			sql:       "SELECT * FROM t JOIN u ON t.id = u.id WHERE u.day > today()",
-			wantCalls: 1,
-			want:      []tableRead{{table: "t"}, {table: "u", filter: "(toStartOfDay(max_timestamp) >= (today()))"}},
+			name:      "no macro looks nothing up",
+			sql:       "SELECT count() FROM summary WHERE reqTimeSec > now()",
+			wantCalls: 0,
+			want:      []tableRead{{table: "summary"}},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			resolvePK := func(context.Context, http.Header, string, string) (string, error) { return "ts", nil }
 			calls := 0
 			resolveAliases := func(context.Context, http.Header, string, string) (map[string]string, error) {
 				calls++
-				return map[string]string{"day": "toStartOfDay(ts)"}, nil
+				return map[string]string{
+					"reqTimeSec": "`toStartOfDay(reqTimeSec)`",
+					"hour":       "toStartOfHour(`toStartOfDay(reqTimeSec)`)",
+				}, nil
 			}
-			got, err := tableReads(context.Background(), parseSelect(t, tt.sql), nil, nil, resolvePK, resolveAliases)
+			got, err := tableReads(context.Background(), parseSelect(t, tt.sql), readsRange, nil, summaryKey, resolveAliases)
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, got)
 			assert.Equal(t, tt.wantCalls, calls)
@@ -377,22 +222,83 @@ func TestTableReads_AliasLookup(t *testing.T) {
 
 func TestTableReads_AliasLookupErrorIsReturned(t *testing.T) {
 	denied := errors.New("denied")
-	resolvePK := func(context.Context, http.Header, string, string) (string, error) { return "ts", nil }
 	resolveAliases := func(context.Context, http.Header, string, string) (map[string]string, error) { return nil, denied }
-	_, err := tableReads(context.Background(), parseSelect(t, "SELECT * FROM t WHERE day > today()"), nil, nil, resolvePK, resolveAliases)
+
+	_, err := tableReads(context.Background(), parseSelect(t, "SELECT * FROM t WHERE $__timeFilter(day)"),
+		readsRange, nil, tsKey, resolveAliases)
+
 	assert.ErrorIs(t, err, denied)
 }
 
-func TestTableReads_QuerySettingTurnsPushdownOff(t *testing.T) {
-	resolvePK := func(context.Context, http.Header, string, string) (string, error) { return "ts", nil }
-	noAliases := func(context.Context, http.Header, string, string) (map[string]string, error) { return nil, nil }
-	for _, setting := range []string{"enable_optimize_predicate_expression", "query_plan_filter_push_down"} {
-		t.Run(setting, func(t *testing.T) {
-			querySettings := []models.QuerySetting{{Setting: setting, Value: "0"}}
-			got, err := tableReads(context.Background(), parseSelect(t, "SELECT * FROM (SELECT * FROM t) WHERE ts > now()"),
-				querySettings, nil, resolvePK, noAliases)
-			require.NoError(t, err)
-			assert.Equal(t, []tableRead{{table: "t"}}, got)
+func TestTableReads_Unestimable(t *testing.T) {
+	for _, sql := range []string{
+		"SELECT * FROM a JOIN b ON a.id = b.id WHERE $__timeFilter(a.ts)",
+		"SELECT * FROM a LEFT JOIN b USING id",
+		"SELECT * FROM a, b",
+		"SELECT * FROM a ARRAY JOIN tags",
+		"SELECT * FROM numbers(10)",
+		"SELECT * FROM (SELECT * FROM a JOIN b ON a.id = b.id)",
+		"SELECT * FROM system.tables",
+		"SELECT * FROM information_schema.tables",
+		"SELECT * FROM `t#.catalog`",
+		"SELECT * FROM t WHERE id IN db.u",
+		"SELECT * FROM t WHERE id NOT IN u",
+		"SELECT * FROM t WHERE globalIn(id, u)",
+		"SELECT * FROM t WHERE id IN c",
+		"SELECT dictGet('dict', 'name', id) FROM t",
+		"SELECT joinGet('j', 'name', id) FROM t",
+		"SELECT * FROM t WHERE dictHas('dict', id)",
+		"SELECT 1",
+		"WITH c AS (SELECT * FROM t) SELECT 1",
+		"SELECT * FROM (WITH c AS (SELECT * FROM t) SELECT * FROM c) UNION ALL SELECT * FROM c",
+		"WITH c AS (SELECT * FROM c) SELECT * FROM c",
+		"WITH a AS (SELECT * FROM b), b AS (SELECT * FROM t) SELECT * FROM a",
+	} {
+		t.Run(sql, func(t *testing.T) {
+			_, err := tableReads(context.Background(), parseSelect(t, sql), readsRange, nil, tsKey, noAliases)
+			assert.ErrorIs(t, err, errUnestimable)
+		})
+	}
+}
+
+func TestTableReads_PrimaryKey(t *testing.T) {
+	lookupFailed := errors.New("lookup failed")
+	tests := []struct {
+		name    string
+		pk      pkResolver
+		wantErr error
+	}{
+		{
+			name:    "not found",
+			pk:      func(context.Context, http.Header, string, string) (string, error) { return "", ErrPrimaryKeyNotFound },
+			wantErr: errUnestimable,
+		},
+		{
+			name:    "keyless",
+			pk:      func(context.Context, http.Header, string, string) (string, error) { return "", nil },
+			wantErr: errUnestimable,
+		},
+		{
+			name: "leading expression",
+			pk: func(context.Context, http.Header, string, string) (string, error) {
+				return "toStartOfHour(ts), id", nil
+			},
+			wantErr: errUnestimable,
+		},
+		{
+			name:    "lookup error",
+			pk:      func(context.Context, http.Header, string, string) (string, error) { return "", lookupFailed },
+			wantErr: lookupFailed,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := tableReads(context.Background(), parseSelect(t, "SELECT * FROM t WHERE $__timeFilter(ts)"),
+				readsRange, nil, tt.pk, noAliases)
+			assert.ErrorIs(t, err, tt.wantErr)
+			if tt.wantErr == lookupFailed {
+				assert.NotErrorIs(t, err, errUnestimable)
+			}
 		})
 	}
 }
@@ -406,14 +312,15 @@ func TestTableReads_LooksMetadataUpOncePerTable(t *testing.T) {
 	}
 	resolveAliases := func(_ context.Context, _ http.Header, _ string, table string) (map[string]string, error) {
 		aliasCalls[table]++
-		return map[string]string{"day": "toStartOfDay(ts)"}, nil
+		return map[string]string{"day": "ts"}, nil
 	}
-	sql := "SELECT * FROM t WHERE day > today() UNION ALL SELECT * FROM t WHERE day > today() - 1 " +
-		"UNION ALL SELECT * FROM u WHERE day > today()"
+	sql := "SELECT * FROM t WHERE $__timeFilter(day) UNION ALL SELECT * FROM t WHERE $__timeFilter(day) " +
+		"UNION ALL SELECT * FROM u WHERE $__timeFilter(day)"
 
-	_, err := tableReads(context.Background(), parseSelect(t, sql), nil, nil, resolvePK, resolveAliases)
+	got, err := tableReads(context.Background(), parseSelect(t, sql), readsRange, nil, resolvePK, resolveAliases)
 
 	require.NoError(t, err)
+	assert.Len(t, got, 3)
 	assert.Equal(t, map[string]int{"t": 1, "u": 1}, pkCalls)
 	assert.Equal(t, map[string]int{"t": 1, "u": 1}, aliasCalls)
 }

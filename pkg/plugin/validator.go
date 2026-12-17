@@ -233,10 +233,8 @@ func primaryKeyColumn(ctx context.Context, headers http.Header, resolve pkResolv
 	return namedColumn(primaryKey)
 }
 
-// pkAliases returns table's ALIAS columns whose expression is column itself,
-// whatever their declared type: ClickHouse substitutes an alias before index
-// analysis, so filtering on one filters on column. Lookup failures skip the
-// check, as in primaryKeyColumn.
+// pkAliases returns table's identityAliases of column. Lookup failures skip
+// the check, as in primaryKeyColumn.
 func pkAliases(ctx context.Context, headers http.Header, resolve aliasResolver, table *parser.TableIdentifier, column string) ([]string, bool) {
 	database := databaseOf(table)
 	aliases, err := resolve(ctx, headers, database, table.Table.Name)
@@ -246,13 +244,20 @@ func pkAliases(ctx context.Context, headers http.Header, resolve aliasResolver, 
 		}
 		return nil, false
 	}
+	return identityAliases(aliases, column), true
+}
+
+// identityAliases returns the ALIAS columns whose expression is column itself,
+// whatever their declared type: ClickHouse substitutes an alias before index
+// analysis, so filtering on one filters on column.
+func identityAliases(aliases map[string]string, column string) []string {
 	var names []string
 	for name, expression := range aliases {
 		if target, ok := namedColumn(expression); ok && target == column {
 			names = append(names, name)
 		}
 	}
-	return names, true
+	return names
 }
 
 func databaseOf(table *parser.TableIdentifier) string {
@@ -269,26 +274,16 @@ type selectGraph struct {
 	selects   []*parser.SelectQuery
 	cteBodies map[string]*parser.SelectQuery
 	readers   map[*parser.SelectQuery][]*parser.SelectQuery
-	// mentions counts, by name, the identifiers that could name a WITH alias:
-	// not its definition, a qualifier, a database-qualified table or a function.
-	mentions map[string]int
 }
 
 func newSelectGraph(stmt *parser.SelectQuery) selectGraph {
 	graph := selectGraph{
 		cteBodies: map[string]*parser.SelectQuery{},
 		readers:   map[*parser.SelectQuery][]*parser.SelectQuery{},
-		mentions:  map[string]int{},
 	}
-	notMentions := map[*parser.Ident]bool{}
-	counted := map[*parser.Ident]bool{}
-	// Walk visits EXCEPT and INTERSECT branches twice, so each node counts once.
 	parser.Walk(stmt, func(node parser.Expr) bool {
 		switch n := node.(type) {
 		case *parser.CTEStmt:
-			if definition, ok := n.Expr.(*parser.Ident); ok {
-				notMentions[definition] = true
-			}
 			// Subquery-form CTEs store the name in Expr and the body in Alias.
 			if body, ok := n.Alias.(*parser.SelectQuery); ok {
 				if name, ok := cte.IdentName(n.Expr); ok {
@@ -296,26 +291,9 @@ func newSelectGraph(stmt *parser.SelectQuery) selectGraph {
 				}
 			}
 		case *parser.SelectQuery:
+			// Walk visits EXCEPT and INTERSECT branches twice.
 			if !slices.Contains(graph.selects, n) {
 				graph.selects = append(graph.selects, n)
-			}
-		case *parser.Path:
-			for _, field := range n.Fields {
-				notMentions[field] = true
-			}
-		case *parser.NestedIdentifier:
-			notMentions[n.Ident] = true
-			notMentions[n.DotIdent] = true
-		case *parser.TableIdentifier:
-			if n.Database != nil {
-				notMentions[n.Table] = true
-			}
-		case *parser.FunctionExpr:
-			notMentions[n.Name] = true
-		case *parser.Ident:
-			if !notMentions[n] && !counted[n] {
-				counted[n] = true
-				graph.mentions[n.Name]++
 			}
 		}
 		return true
@@ -403,28 +381,18 @@ func setBranches(sq *parser.SelectQuery) []*parser.SelectQuery {
 // that is the leading column, the one the sparse index mainly skips data on;
 // for an ALIAS expression, the column the alias stands for.
 func namedColumn(exprs string) (string, bool) {
-	expr, ok := firstSelectItemExpr(exprs)
-	if !ok {
-		return "", false
-	}
-	return cte.IdentName(expr)
-}
-
-// firstSelectItemExpr parses exprs as a SELECT list and returns its first
-// expression.
-func firstSelectItemExpr(exprs string) (parser.Expr, bool) {
 	if strings.TrimSpace(exprs) == "" {
-		return nil, false
+		return "", false
 	}
 	stmts, err := parser.NewParser("SELECT " + exprs).ParseStmts()
 	if err != nil || len(stmts) != 1 {
-		return nil, false
+		return "", false
 	}
-	selectQuery, ok := stmts[0].(*parser.SelectQuery)
-	if !ok || len(selectQuery.SelectItems) == 0 {
-		return nil, false
+	sel, ok := stmts[0].(*parser.SelectQuery)
+	if !ok || len(sel.SelectItems) == 0 {
+		return "", false
 	}
-	return selectQuery.SelectItems[0].Expr, true
+	return cte.IdentName(sel.SelectItems[0].Expr)
 }
 
 // referencesColumn matches any of cols exactly (ClickHouse is case-sensitive),

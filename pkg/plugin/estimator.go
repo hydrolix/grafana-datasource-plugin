@@ -43,20 +43,15 @@ func (estimator *ScanEstimator) Estimate(ctx context.Context, query models.HdxQu
 	estimateCtx, cancel := context.WithTimeout(ctx, catalogTimeout(query))
 	defer cancel()
 
-	sql, err := estimator.interpolator.interpolate(estimateCtx, &query)
-	if err != nil {
-		return estimateFailure(ctx, estimateCtx, err)
-	}
-
 	var selectQuery *parser.SelectQuery
-	if stmts, parseErr := parser.NewParser(sql).ParseStmts(); parseErr == nil && len(stmts) == 1 {
+	if stmts, parseErr := parser.NewParser(query.RawSQL).ParseStmts(); parseErr == nil && len(stmts) == 1 {
 		selectQuery, _ = stmts[0].(*parser.SelectQuery)
 	}
 	if selectQuery == nil {
 		return models.EstimateResult{Skipped: true}, nil
 	}
 
-	reads, err := tableReads(estimateCtx, selectQuery, query.QuerySettings, query.Headers,
+	reads, err := tableReads(estimateCtx, selectQuery, estimator.interpolator.macroTimeRange(&query), query.Headers,
 		estimator.metadataProvider.GetPK, estimator.metadataProvider.QueryAliases)
 	if errors.Is(err, errUnestimable) {
 		return models.EstimateResult{Skipped: true}, nil

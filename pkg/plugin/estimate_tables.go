@@ -7,11 +7,14 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/grafana/grafana-plugin-sdk-go/backend"
 	"github.com/hydrolix/clickhouse-sql-parser/parser"
 	"github.com/hydrolix/plugin/pkg/plugin/cte"
-	"github.com/hydrolix/plugin/pkg/plugin/models"
 )
+
+var errUnestimable = errors.New("query cannot be estimated")
 
 // tableRead is one table a statement reads and the catalog WHERE bounding the
 // partitions it reads.
@@ -23,41 +26,34 @@ type tableRead struct {
 // systemDatabases hold tables with no partition catalog.
 var systemDatabases = []string{"system", "information_schema", "INFORMATION_SCHEMA"}
 
-// tableReads lists every table the statement reads, run with querySettings.
+// maxSelectRuns caps the SELECTs one statement expands to; a WITH alias body
+// runs once per read of it.
+const maxSelectRuns = 1000
+
+// tableReads lists every table read stmt makes, each bounded by a dashboard
+// time macro on its primary key in its own SELECT, or else whole.
 // errUnestimable when any source cannot be estimated; any other error is a
 // metadata failure. Each table's metadata is looked up once.
-func tableReads(ctx context.Context, stmt *parser.SelectQuery, querySettings []models.QuerySetting, headers http.Header,
+func tableReads(ctx context.Context, stmt *parser.SelectQuery, timeRange backend.TimeRange, headers http.Header,
 	resolvePK pkResolver, resolveAliases aliasResolver) ([]tableRead, error) {
-	if reader := dictionaryReader(stmt); reader != "" {
+	if reader := hiddenReader(stmt); reader != "" {
 		return nil, fmt.Errorf("%w: reads through %s", errUnestimable, reader)
 	}
-	resolvePK, resolveAliases = memoized(resolvePK), memoized(resolveAliases)
-	readerBounds := pushesPredicatesDown(stmt, querySettings)
-	graph := newSelectGraph(stmt)
-	inOwners := inTableOwners(graph)
-	var reads []tableRead
-	for _, sq := range graph.selects {
-		tables, err := graph.fromTables(sq)
-		if err != nil {
-			return nil, err
-		}
-		inTables, err := graph.inTables(sq, inOwners)
-		if err != nil {
-			return nil, err
-		}
-		tables = append(tables, inTables...)
-		for _, table := range tables {
-			read, err := graph.tableRead(ctx, sq, table, readerBounds, headers, resolvePK, resolveAliases)
-			if err != nil {
-				return nil, err
-			}
-			reads = append(reads, read)
-		}
+	collector := readCollector{
+		ctx:            ctx,
+		headers:        headers,
+		timeRange:      timeRange,
+		resolvePK:      memoized(resolvePK),
+		resolveAliases: memoized(resolveAliases),
+		withNames:      withAliasNames(stmt),
 	}
-	if len(reads) == 0 {
+	if err := collector.visit(stmt, nil); err != nil {
+		return nil, err
+	}
+	if len(collector.reads) == 0 {
 		return nil, fmt.Errorf("%w: reads no table", errUnestimable)
 	}
-	return reads, nil
+	return collector.reads, nil
 }
 
 // memoized answers repeated lookups of a table with its first successful answer.
@@ -76,143 +72,108 @@ func memoized[T any](lookup func(context.Context, http.Header, string, string) (
 	}
 }
 
-// pushdownSettings turn off moving a reader's predicates into what it reads.
-var pushdownSettings = []string{"enable_optimize_predicate_expression", "query_plan_filter_push_down"}
+// withAlias is a subquery-form WITH alias, `name AS (body)`.
+type withAlias struct {
+	name string
+	body *parser.SelectQuery
+}
 
-// pushesPredicatesDown reports whether neither querySettings nor a SETTINGS
-// clause of stmt turns predicate pushdown off.
-func pushesPredicatesDown(stmt *parser.SelectQuery, querySettings []models.QuerySetting) bool {
-	for _, setting := range querySettings {
-		if isPushdownSetting(setting.Setting) && !settingOn(setting.Value) {
-			return false
+type readCollector struct {
+	ctx            context.Context
+	headers        http.Header
+	timeRange      backend.TimeRange
+	resolvePK      pkResolver
+	resolveAliases aliasResolver
+	withNames      []string // every WITH alias name in the statement
+	runs           int
+	reads          []tableRead
+}
+
+// visit collects the reads of sq and the SELECTs it runs. scopes holds the
+// WITH aliases sq can read, outermost first.
+func (collector *readCollector) visit(sq *parser.SelectQuery, scopes [][]withAlias) error {
+	collector.runs++
+	if collector.runs > maxSelectRuns {
+		return fmt.Errorf("%w: runs over %d SELECTs", errUnestimable, maxSelectRuns)
+	}
+	if sq.With != nil {
+		var aliases []withAlias
+		for _, definition := range sq.With.CTEs {
+			body, isBody := definition.Alias.(*parser.SelectQuery)
+			name, named := cte.IdentName(definition.Expr)
+			if isBody && named {
+				aliases = append(aliases, withAlias{name: name, body: body})
+			} else if err := collector.visitNested(definition, scopes); err != nil {
+				return err
+			}
+		}
+		scopes = append(slices.Clip(scopes), aliases)
+	}
+	if err := collector.readSource(sq, scopes); err != nil {
+		return err
+	}
+	return collector.visitNested(sq, scopes)
+}
+
+// visitNested visits the SELECTs directly inside root, leaving out WITH alias
+// bodies, which run where they are read.
+func (collector *readCollector) visitNested(root parser.Expr, scopes [][]withAlias) error {
+	nested := nestedSelects{root: root}
+	if err := root.Accept(&nested); err != nil {
+		return err
+	}
+	for _, sq := range nested.found {
+		if err := collector.visit(sq, scopes); err != nil {
+			return err
 		}
 	}
-	enabled := true
-	parser.Walk(stmt, func(node parser.Expr) bool {
-		if setting, ok := node.(*parser.SettingExpr); ok && setting.Name != nil && isPushdownSetting(setting.Name.Name) {
-			enabled = setting.Expr != nil && settingOn(parser.Format(setting.Expr))
+	return nil
+}
+
+// nestedSelects collects the SELECTs inside root that no other SELECT or WITH
+// clause inside root encloses.
+type nestedSelects struct {
+	parser.DefaultASTVisitor
+	root  parser.Expr
+	depth int
+	found []*parser.SelectQuery
+}
+
+func (visitor *nestedSelects) Enter(node parser.Expr) {
+	switch typed := node.(type) {
+	case *parser.SelectQuery:
+		if node == visitor.root {
+			return
 		}
-		return enabled
-	})
-	return enabled
+		if visitor.depth == 0 && !slices.Contains(visitor.found, typed) {
+			visitor.found = append(visitor.found, typed)
+		}
+		visitor.depth++
+	case *parser.WithClause:
+		visitor.depth++
+	}
 }
 
-func isPushdownSetting(name string) bool {
-	return slices.ContainsFunc(pushdownSettings, func(setting string) bool { return strings.EqualFold(setting, name) })
+func (visitor *nestedSelects) Leave(node parser.Expr) {
+	switch node.(type) {
+	case *parser.SelectQuery:
+		if node != visitor.root {
+			visitor.depth--
+		}
+	case *parser.WithClause:
+		visitor.depth--
+	}
 }
 
-// settingOn reads a boolean setting; any value but 1 or true is off.
-func settingOn(value string) bool {
-	normalized := strings.ToLower(strings.Trim(strings.TrimSpace(value), `'"`))
-	return normalized == "1" || normalized == "true"
-}
-
-// fromTable is a table in a SELECT's FROM.
-type fromTable struct {
-	table      *parser.TableIdentifier
-	joined     bool     // one source of a JOIN, including ARRAY JOIN and comma joins
-	unbounded  bool     // WHERE does not bound its read: null-supplied by an outer JOIN, or read by IN
-	qualifiers []string // names a qualified column of the table may use
-}
-
-// fromTables returns the tables in sq's FROM. WITH aliases and subqueries are
-// left out: their bodies are SELECTs of their own.
-func (g selectGraph) fromTables(sq *parser.SelectQuery) ([]fromTable, error) {
+// readSource collects the read of sq's FROM: a table, or the body of the WITH
+// alias it names. A subquery is left to visitNested.
+func (collector *readCollector) readSource(sq *parser.SelectQuery, scopes [][]withAlias) error {
 	if sq.From == nil {
-		return nil, nil
+		return nil
 	}
-	if _, joined := sq.From.Expr.(*parser.JoinExpr); !joined {
-		table, err := g.sourceTable(sq, sq.From.Expr)
-		if err != nil || table == nil {
-			return nil, err
-		}
-		return []fromTable{{table: table, qualifiers: sourceQualifiers(sq)}}, nil
-	}
-	sources, err := g.joinSources(sq, sq.From.Expr, nil)
-	if err != nil {
-		return nil, err
-	}
-	// The parser reads `a PASTE JOIN b` as `a AS PASTE JOIN b`.
-	pasted := slices.ContainsFunc(sources, func(source joinSource) bool { return strings.EqualFold(source.alias, "PASTE") })
-	var tables []fromTable
-	for index, source := range sources {
-		if source.table == nil {
-			continue
-		}
-		outer := pasted || hasJoinWord(source.modifiers, "LEFT", "FULL")
-		for _, later := range sources[index+1:] {
-			outer = outer || hasJoinWord(later.modifiers, "RIGHT", "FULL")
-		}
-		qualifiers := slices.DeleteFunc(slices.Clone(source.names), func(name string) bool {
-			return sourcesNamed(sources, name) > 1
-		})
-		tables = append(tables, fromTable{table: source.table, joined: true, unbounded: outer, qualifiers: qualifiers})
-	}
-	return tables, nil
-}
-
-// joinSource is one source of a JOIN, in FROM order.
-type joinSource struct {
-	table     *parser.TableIdentifier // nil for a WITH alias or subquery
-	names     []string                // names a qualified column may use
-	modifiers []string                // of the JOIN that adds it, e.g. LEFT OUTER JOIN
-	alias     string
-}
-
-func (g selectGraph) joinSources(sq *parser.SelectQuery, expr parser.Expr, modifiers []string) ([]joinSource, error) {
-	switch node := expr.(type) {
-	case nil, *parser.ColumnExprList: // ARRAY JOIN
-		return nil, nil
-	case *parser.JoinExpr:
-		// The parser reads `a JOIN b ON x, c` as an ON list, hiding table c.
-		if on, ok := node.Constraints.(*parser.OnClause); ok && on.On != nil && len(on.On.Items) > 1 {
-			return nil, fmt.Errorf("%w: JOIN %s", errUnestimable, parser.Format(on))
-		}
-		left, err := g.joinSources(sq, node.Left, node.Modifiers)
-		if err != nil {
-			return nil, err
-		}
-		right, err := g.joinSources(sq, node.Right, node.Modifiers)
-		if err != nil {
-			return nil, err
-		}
-		return append(left, right...), nil
-	}
-	table, err := g.sourceTable(sq, expr)
-	if err != nil {
-		return nil, err
-	}
-	source := joinSource{table: table, names: qualifierNames(expr), modifiers: modifiers}
-	if joinTable, ok := expr.(*parser.JoinTableExpr); ok && joinTable.Table != nil {
-		if aliased, ok := joinTable.Table.Expr.(*parser.AliasExpr); ok {
-			source.alias, _ = cte.IdentName(aliased.Alias)
-		}
-	}
-	return []joinSource{source}, nil
-}
-
-func hasJoinWord(modifiers []string, words ...string) bool {
-	return slices.ContainsFunc(modifiers, func(modifier string) bool {
-		return slices.ContainsFunc(words, func(word string) bool { return strings.EqualFold(modifier, word) })
-	})
-}
-
-func sourcesNamed(sources []joinSource, name string) int {
-	count := 0
-	for _, source := range sources {
-		if slices.Contains(source.names, name) {
-			count++
-		}
-	}
-	return count
-}
-
-// sourceTable returns the table a FROM source reads, or nil for a WITH alias
-// or subquery.
-func (g selectGraph) sourceTable(sq *parser.SelectQuery, expr parser.Expr) (*parser.TableIdentifier, error) {
-	joinTable, ok := expr.(*parser.JoinTableExpr)
+	joinTable, ok := sq.From.Expr.(*parser.JoinTableExpr)
 	if !ok || joinTable.Table == nil {
-		return nil, fmt.Errorf("%w: unsupported FROM source %s", errUnestimable, parser.Format(expr))
+		return fmt.Errorf("%w: reads %s", errUnestimable, parser.Format(sq.From.Expr))
 	}
 	source := joinTable.Table.Expr
 	if aliased, ok := source.(*parser.AliasExpr); ok {
@@ -220,116 +181,263 @@ func (g selectGraph) sourceTable(sq *parser.SelectQuery, expr parser.Expr) (*par
 	}
 	switch named := source.(type) {
 	case *parser.SubQuery, *parser.SelectQuery:
-		return nil, nil
+		return nil
 	case *parser.TableIdentifier:
 		if named.Table == nil {
-			return nil, fmt.Errorf("%w: unsupported FROM source %s", errUnestimable, parser.Format(expr))
+			break
 		}
-		return g.namedTable(sq, named)
-	default:
-		return nil, fmt.Errorf("%w: reads %s", errUnestimable, parser.Format(source))
-	}
-}
-
-// namedTable returns the table a name read in sq stands for, or nil for a WITH
-// alias.
-func (g selectGraph) namedTable(sq *parser.SelectQuery, named *parser.TableIdentifier) (*parser.TableIdentifier, error) {
-	alias, err := g.namesWithAlias(sq, named)
-	if err != nil || alias {
-		return nil, err
-	}
-	if slices.Contains(systemDatabases, databaseOf(named)) || strings.ContainsAny(named.Table.Name, "#`") {
-		return nil, fmt.Errorf("%w: %s has no partition catalog", errUnestimable, parser.Format(named))
-	}
-	return named, nil
-}
-
-// namesWithAlias reports whether table, read in sq, names a WITH alias
-// visible there: any alias of an enclosing WITH, except, from inside an alias
-// body, that alias and those after it. An alias body reading its own name
-// reads the table. Any other use of an alias name is errUnestimable.
-func (g selectGraph) namesWithAlias(sq *parser.SelectQuery, table *parser.TableIdentifier) (bool, error) {
-	name := table.Table.Name
-	if _, defined := g.cteBodies[name]; table.Database != nil || !defined {
-		return false, nil
-	}
-	selfReading := false
-	for _, owner := range g.selects {
-		if owner.With == nil || !contains(owner, sq) {
-			continue
-		}
-		names, bodies := withAliasBodies(owner)
-		for index, body := range bodies {
-			if contains(body, sq) {
-				selfReading = selfReading || names[index] == name
-				names = names[:index]
-				break
+		if named.Database == nil {
+			if body, bodyScopes, ok := visibleAlias(scopes, named.Table.Name); ok {
+				return collector.visit(body, bodyScopes)
+			}
+			if slices.Contains(collector.withNames, named.Table.Name) {
+				return fmt.Errorf("%w: %s names a WITH alias out of scope", errUnestimable, named.Table.Name)
 			}
 		}
-		if slices.Contains(names, name) {
-			return true, nil
-		}
+		return collector.readTable(sq, named)
 	}
-	if selfReading {
-		return false, nil
-	}
-	return false, fmt.Errorf("%w: %s names a WITH alias out of scope", errUnestimable, name)
+	return fmt.Errorf("%w: reads %s", errUnestimable, parser.Format(source))
 }
 
-// withAliasBodies returns the subquery-form WITH aliases sq defines, in order.
-func withAliasBodies(sq *parser.SelectQuery) (names []string, bodies []*parser.SelectQuery) {
-	for _, definition := range sq.With.CTEs {
-		body, isSubquery := definition.Alias.(*parser.SelectQuery)
-		name, named := cte.IdentName(definition.Expr)
-		if isSubquery && named {
+// visibleAlias returns the body of the WITH alias name reads and the aliases
+// that body can read: those defined before it.
+func visibleAlias(scopes [][]withAlias, name string) (*parser.SelectQuery, [][]withAlias, bool) {
+	for level, aliases := range slices.Backward(scopes) {
+		for index, alias := range slices.Backward(aliases) {
+			if alias.name == name {
+				return alias.body, append(slices.Clone(scopes[:level]), aliases[:index]), true
+			}
+		}
+	}
+	return nil, nil, false
+}
+
+// withAliasNames returns the name of every subquery-form WITH alias in stmt.
+func withAliasNames(stmt *parser.SelectQuery) []string {
+	var names []string
+	parser.Walk(stmt, func(node parser.Expr) bool {
+		if definition, ok := node.(*parser.CTEStmt); ok {
+			if _, isBody := definition.Alias.(*parser.SelectQuery); isBody {
+				if name, named := cte.IdentName(definition.Expr); named {
+					names = append(names, name)
+				}
+			}
+		}
+		return true
+	})
+	return names
+}
+
+// readTable looks up table's primary key and collects its read in sq.
+func (collector *readCollector) readTable(sq *parser.SelectQuery, table *parser.TableIdentifier) error {
+	read := tableRead{database: databaseOf(table), table: table.Table.Name}
+	if slices.Contains(systemDatabases, read.database) || strings.ContainsAny(read.table, "#`") {
+		return fmt.Errorf("%w: %s has no partition catalog", errUnestimable, parser.Format(table))
+	}
+	primaryKey, err := collector.resolvePK(collector.ctx, collector.headers, read.database, read.table)
+	if errors.Is(err, ErrPrimaryKeyNotFound) {
+		return fmt.Errorf("%w: %w", errUnestimable, err)
+	}
+	if err != nil {
+		return err
+	}
+	keyColumn, ok := namedColumn(primaryKey)
+	if !ok {
+		return fmt.Errorf("%w: %s has no leading primary-key column", errUnestimable, parser.Format(table))
+	}
+	read.filter, err = collector.catalogFilter(sq, read, keyColumn)
+	if err != nil {
+		return err
+	}
+	collector.reads = append(collector.reads, read)
+	return nil
+}
+
+// catalogFilter bounds read to the window of the first range filter in sq on
+// keyColumn or an identity ALIAS of it, or returns "" for a whole-table read.
+func (collector *readCollector) catalogFilter(sq *parser.SelectQuery, read tableRead, keyColumn string) (string, error) {
+	filters := rangeFilters(sq, sourceQualifiers(sq))
+	for _, filter := range filters {
+		if filter.column == "" || filter.column == keyColumn {
+			return catalogWindow(collector.timeRange, filter.byDay), nil
+		}
+	}
+	if len(filters) == 0 {
+		return "", nil
+	}
+	aliases, err := collector.resolveAliases(collector.ctx, collector.headers, read.database, read.table)
+	if err != nil {
+		return "", err
+	}
+	keyAliases := identityAliases(aliases, keyColumn)
+	for _, filter := range filters {
+		if slices.Contains(keyAliases, filter.column) {
+			return catalogWindow(collector.timeRange, filter.byDay), nil
+		}
+	}
+	return "", nil
+}
+
+// rangeFilter is a column a dashboard time macro filters to the dashboard range.
+type rangeFilter struct {
+	column string // "" for an argumentless macro, which filters the table's primary key
+	byDay  bool   // compared as a Date
+}
+
+// rangeFilters returns the range filters of the dashboard time macros that are
+// top-level conjuncts of sq's PREWHERE or WHERE, on a column bare or qualified
+// by one of qualifiers.
+func rangeFilters(sq *parser.SelectQuery, qualifiers []string) []rangeFilter {
+	var filters []rangeFilter
+	addColumn := func(arg parser.Expr, byDay bool) {
+		if column, ok := qualifiedColumn(arg, qualifiers); ok {
+			filters = append(filters, rangeFilter{column: column, byDay: byDay})
+		}
+	}
+	for _, conjunct := range whereConjuncts(sq) {
+		name, args := macroCall(conjunct)
+		switch {
+		case (name == "$__timeFilter" || name == "$__timeFilter_ms") && len(args) == 0:
+			filters = append(filters, rangeFilter{})
+		case (name == "$__timeFilter" || name == "$__timeFilter_ms") && len(args) == 1:
+			addColumn(args[0], false)
+		case name == "$__dateFilter" && len(args) == 1:
+			addColumn(args[0], true)
+		case (name == "$__dateTimeFilter" || name == "$__dt") && len(args) == 2:
+			addColumn(args[1], false)
+			addColumn(args[0], true)
+		}
+	}
+	return filters
+}
+
+// macroCall returns the name and arguments of a macro conjunct, or "".
+func macroCall(conjunct parser.Expr) (string, []parser.Expr) {
+	switch call := conjunct.(type) {
+	case *parser.Ident:
+		return call.Name, nil
+	case *parser.FunctionExpr:
+		if call.Name == nil {
+			return "", nil
+		}
+		if call.Params == nil || call.Params.Items == nil {
+			return call.Name.Name, nil
+		}
+		return call.Name.Name, call.Params.Items.Items
+	}
+	return "", nil
+}
+
+// qualifiedColumn returns the column arg names, bare or qualified by one of
+// qualifiers.
+func qualifiedColumn(arg parser.Expr, qualifiers []string) (string, bool) {
+	switch reference := unwrapParens(arg).(type) {
+	case *parser.Ident:
+		return reference.Name, true
+	case *parser.Path:
+		if len(reference.Fields) == 2 && slices.Contains(qualifiers, reference.Fields[0].Name) {
+			return reference.Fields[1].Name, true
+		}
+	}
+	return "", false
+}
+
+// catalogWindow is the catalog filter for the partitions overlapping
+// timeRange, widened to whole seconds, or to whole days when byDay.
+func catalogWindow(timeRange backend.TimeRange, byDay bool) string {
+	from := timeRange.From.Truncate(time.Second)
+	to := timeRange.To.Truncate(time.Second)
+	if to.Before(timeRange.To) {
+		to = to.Add(time.Second)
+	}
+	if byDay {
+		from = startOfDay(timeRange.From)
+		to = startOfDay(timeRange.To).AddDate(0, 0, 1)
+	}
+	return fmt.Sprintf("max_timestamp >= %s AND min_timestamp <= %s", timeToDateTime(from), timeToDateTime(to))
+}
+
+// startOfDay is the start of the day timeToDate formats moment as.
+func startOfDay(moment time.Time) time.Time {
+	year, month, day := moment.Date()
+	return time.Date(year, month, day, 0, 0, 0, 0, moment.Location())
+}
+
+// whereConjuncts returns the top-level AND conjuncts of sq's PREWHERE, then WHERE.
+func whereConjuncts(sq *parser.SelectQuery) []parser.Expr {
+	var conjuncts []parser.Expr
+	if sq.Prewhere != nil {
+		conjuncts = appendConjuncts(conjuncts, sq.Prewhere.Expr)
+	}
+	if sq.Where != nil {
+		conjuncts = appendConjuncts(conjuncts, sq.Where.Expr)
+	}
+	return conjuncts
+}
+
+func appendConjuncts(conjuncts []parser.Expr, expr parser.Expr) []parser.Expr {
+	expr = unwrapParens(expr)
+	if and, ok := expr.(*parser.BinaryOperation); ok && strings.EqualFold(string(and.Operation), parser.KeywordAnd) {
+		return appendConjuncts(appendConjuncts(conjuncts, and.LeftExpr), and.RightExpr)
+	}
+	return append(conjuncts, expr)
+}
+
+// unwrapParens strips parentheses, which parse as a one-item ParamExprList.
+func unwrapParens(expr parser.Expr) parser.Expr {
+	for {
+		switch wrapped := expr.(type) {
+		case *parser.ParamExprList:
+			if wrapped.ColumnArgList != nil || wrapped.Items == nil || len(wrapped.Items.Items) != 1 {
+				return expr
+			}
+			expr = wrapped.Items.Items[0]
+		case *parser.ColumnExpr:
+			expr = wrapped.Expr
+		default:
+			return expr
+		}
+	}
+}
+
+// sourceQualifiers returns the names a qualified column may use for sq's
+// FROM table: its alias and its name.
+func sourceQualifiers(sq *parser.SelectQuery) []string {
+	joinTable, ok := sq.From.Expr.(*parser.JoinTableExpr)
+	if !ok || joinTable.Table == nil {
+		return nil
+	}
+	var names []string
+	named := joinTable.Table.Expr
+	if aliased, ok := named.(*parser.AliasExpr); ok {
+		if name, ok := cte.IdentName(aliased.Alias); ok {
 			names = append(names, name)
-			bodies = append(bodies, body)
 		}
+		named = aliased.Expr
 	}
-	return names, bodies
+	if table, ok := named.(*parser.TableIdentifier); ok && table.Table != nil {
+		names = append(names, table.Table.Name)
+	}
+	return names
 }
 
-func contains(root parser.Expr, sq *parser.SelectQuery) bool {
-	found := false
-	parser.Walk(root, func(node parser.Expr) bool {
-		found = node == sq
-		return !found
-	})
-	return found
-}
-
-// inTableOwners maps each IN reading a table (see inTable) to the innermost
-// SELECT containing it.
-func inTableOwners(g selectGraph) map[parser.Expr]*parser.SelectQuery {
-	owners := map[parser.Expr]*parser.SelectQuery{}
-	// Outer SELECTs come first, so the innermost one ends up owning it.
-	for _, sq := range g.selects {
-		parser.Walk(sq, func(node parser.Expr) bool {
-			if inTable(node) != nil {
-				owners[node] = sq
+// hiddenReader returns the first function or IN in stmt that reads a table
+// outside any FROM, or "".
+func hiddenReader(stmt *parser.SelectQuery) string {
+	reader := ""
+	parser.Walk(stmt, func(node parser.Expr) bool {
+		if call, ok := node.(*parser.FunctionExpr); ok && call.Name != nil {
+			name := strings.ToLower(call.Name.Name)
+			if strings.HasPrefix(name, "joinget") || strings.HasPrefix(name, "dictget") || name == "dicthas" || name == "dictisin" {
+				reader = call.Name.Name
 			}
-			return true
-		})
-	}
-	return owners
-}
-
-// inTables returns the tables read whole by the INs sq owns.
-func (g selectGraph) inTables(sq *parser.SelectQuery, owners map[parser.Expr]*parser.SelectQuery) ([]fromTable, error) {
-	var tables []fromTable
-	var err error
-	parser.Walk(sq, func(node parser.Expr) bool {
-		if owners[node] != sq {
-			return true
 		}
-		var table *parser.TableIdentifier
-		table, err = g.namedTable(sq, inTable(node))
-		if table != nil {
-			tables = append(tables, fromTable{table: table, unbounded: true})
+		if table := inTable(node); table != nil {
+			reader = "IN " + parser.Format(table)
 		}
-		return err == nil
+		return reader == ""
 	})
-	return tables, err
+	return reader
 }
 
 // inFunctions are the function forms of IN, lower-cased.
@@ -360,106 +468,4 @@ func inTable(node parser.Expr) *parser.TableIdentifier {
 		}
 	}
 	return nil
-}
-
-// dictionaryReader returns the first function in stmt reading a dictionary or
-// a Join-engine table, or "".
-func dictionaryReader(stmt *parser.SelectQuery) string {
-	reader := ""
-	parser.Walk(stmt, func(node parser.Expr) bool {
-		if call, ok := node.(*parser.FunctionExpr); ok && call.Name != nil {
-			name := strings.ToLower(call.Name.Name)
-			if strings.HasPrefix(name, "joinget") || strings.HasPrefix(name, "dictget") || name == "dicthas" || name == "dictisin" {
-				reader = call.Name.Name
-			}
-		}
-		return reader == ""
-	})
-	return reader
-}
-
-// tableRead looks up the table's primary key and bounds its read in sq.
-func (g selectGraph) tableRead(ctx context.Context, sq *parser.SelectQuery, source fromTable, readerBounds bool,
-	headers http.Header, resolvePK pkResolver, resolveAliases aliasResolver) (tableRead, error) {
-	read := tableRead{database: databaseOf(source.table), table: source.table.Table.Name}
-	primaryKey, err := resolvePK(ctx, headers, read.database, read.table)
-	if errors.Is(err, ErrPrimaryKeyNotFound) {
-		return tableRead{}, fmt.Errorf("%w: %w", errUnestimable, err)
-	}
-	if err != nil {
-		return tableRead{}, err
-	}
-	column, ok := namedColumn(primaryKey)
-	if !ok {
-		return tableRead{}, fmt.Errorf("%w: %s has no leading primary-key column", errUnestimable, parser.Format(source.table))
-	}
-	if source.unbounded {
-		return read, nil
-	}
-	keys := keyColumns{column: column}
-	if g.comparesOtherColumn(sq, source, column) {
-		aliases, err := resolveAliases(ctx, headers, read.database, read.table)
-		if err != nil {
-			return tableRead{}, err
-		}
-		keys = classifyAliases(column, aliases)
-	}
-	if source.joined {
-		read.filter, err = g.joinedCatalogFilter(sq, keys, source.qualifiers)
-	} else {
-		read.filter, err = g.catalogFilter(sq, keys, source.qualifiers, readerBounds)
-	}
-	if err != nil {
-		return tableRead{}, err
-	}
-	return read, nil
-}
-
-// comparesOtherColumn reports whether a PREWHERE or WHERE comparison that can
-// bound source names a column of it other than column, which may be an ALIAS
-// of it: sq's own and, for a single source, those of every reader of sq.
-func (g selectGraph) comparesOtherColumn(sq *parser.SelectQuery, source fromTable, column string) bool {
-	if source.joined {
-		return comparesOther(sq, source.qualifiers, false, column)
-	}
-	if comparesOther(sq, source.qualifiers, true, column) {
-		return true
-	}
-	visited := map[*parser.SelectQuery]bool{sq: true}
-	pending := slices.Clone(g.readers[sq])
-	for len(pending) > 0 {
-		reader := pending[0]
-		pending = pending[1:]
-		if visited[reader] {
-			continue
-		}
-		visited[reader] = true
-		if comparesOther(reader, sourceQualifiers(reader), true, column) {
-			return true
-		}
-		pending = append(pending, g.readers[reader]...)
-	}
-	return false
-}
-
-// comparesOther reports whether a top-level PREWHERE or WHERE comparison of sq
-// has an operand naming a column other than column.
-func comparesOther(sq *parser.SelectQuery, qualifiers []string, bareNames bool, column string) bool {
-	for _, conjunct := range whereConjuncts(sq) {
-		var operands []parser.Expr
-		switch predicate := conjunct.(type) {
-		case *parser.BinaryOperation:
-			if _, isComparison := flippedComparison[predicate.Operation]; isComparison {
-				operands = []parser.Expr{predicate.LeftExpr, predicate.RightExpr}
-			}
-		case *parser.BetweenClause:
-			operands = []parser.Expr{predicate.Expr}
-		}
-		for _, operand := range operands {
-			if name, qualified, ok := columnRef(unwrapParens(operand), qualifiers); ok && (qualified || bareNames) && name != column {
-				return true
-			}
-		}
-	}
-	return false
 }

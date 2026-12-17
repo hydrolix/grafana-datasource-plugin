@@ -112,7 +112,7 @@ func TestEstimate_SumsTablesAndRates(t *testing.T) {
 		"a": {3, 1000, 1 << 30},
 		"b": {200, 5000, 1 << 30},
 	})}
-	query := validationQuery("SELECT * FROM db.a WHERE ts > now() - 60 UNION ALL SELECT * FROM b WHERE ts > now() - 60")
+	query := validationQuery("SELECT * FROM db.a WHERE $__timeFilter(ts) UNION ALL SELECT * FROM b WHERE $__timeFilter(ts)")
 	query.QuerySettings = []models.QuerySetting{{Setting: "max_threads", Value: "4"}}
 	query.Headers = http.Header{"Authorization": []string{"Bearer user-token"}}
 
@@ -132,20 +132,54 @@ func TestEstimate_SumsTablesAndRates(t *testing.T) {
 		assert.Equal(t, "Bearer user-token", req.GetHTTPHeader("Authorization"))
 	}
 	assert.ElementsMatch(t, []string{
-		"SELECT count() AS partitions, sum(rows) AS rows, sum(data_size) AS bytes FROM `db`.`a#.catalog` WHERE (max_timestamp >= (now() - 60))",
-		"SELECT count() AS partitions, sum(rows) AS rows, sum(data_size) AS bytes FROM `b#.catalog` WHERE (max_timestamp >= (now() - 60))",
+		"SELECT count() AS partitions, sum(rows) AS rows, sum(data_size) AS bytes FROM `db`.`a#.catalog` WHERE max_timestamp >= toDateTime(1000) AND min_timestamp <= toDateTime(2000)",
+		"SELECT count() AS partitions, sum(rows) AS rows, sum(data_size) AS bytes FROM `b#.catalog` WHERE max_timestamp >= toDateTime(1000) AND min_timestamp <= toDateTime(2000)",
 	}, sqls)
 }
 
 func TestEstimate_TableReadTwiceIsQueriedOnceAndCountedTwice(t *testing.T) {
 	fixture := &estimateFixture{catalogFn: countsByTable(map[string]catalogCounts{"t": {3, 1000, 1 << 20}})}
-	query := validationQuery("SELECT * FROM t WHERE ts > now() - 60 UNION ALL SELECT * FROM t WHERE ts > now() - 60")
+	query := validationQuery("SELECT * FROM t WHERE $__timeFilter(ts) UNION ALL SELECT * FROM t WHERE $__timeFilter(ts)")
 
 	result, err := newTestEstimator(fixture).Estimate(context.Background(), query)
 
 	require.NoError(t, err)
 	assert.Equal(t, models.EstimateResult{Rows: 2000, Partitions: 6, Bytes: 2 << 20, Tier: models.TierCheap}, result)
 	assert.Len(t, fixture.catalogRequests(), 1)
+}
+
+func TestEstimate_RoundsTheWindowAsTheMacroDoes(t *testing.T) {
+	tests := []struct {
+		name         string
+		round        string
+		defaultRound string
+		want         string
+	}{
+		{"query round", "1m", "", "toDateTime(1020) AND min_timestamp <= toDateTime(1980)"},
+		{"default round", "", "1m", "toDateTime(1020) AND min_timestamp <= toDateTime(1980)"},
+		{"round 0 turns the default off", "0", "1m", "toDateTime(1000) AND min_timestamp <= toDateTime(2001)"},
+		{"no round", "", "", "toDateTime(1000) AND min_timestamp <= toDateTime(2001)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fixture := &estimateFixture{catalogFn: countsByTable(map[string]catalogCounts{"t": {1, 1, 1}})}
+			estimator := newTestEstimator(fixture)
+			estimator.interpolator.defaultRound = tt.defaultRound
+			query := validationQuery("SELECT * FROM t WHERE $__timeFilter(ts)")
+			query.TimeRange = readsRange
+			query.Round = tt.round
+
+			_, err := estimator.Estimate(context.Background(), query)
+
+			require.NoError(t, err)
+			requests := fixture.catalogRequests()
+			require.Len(t, requests, 1)
+			var payload map[string]any
+			require.NoError(t, json.Unmarshal(requests[0].Queries[0].JSON, &payload))
+			assert.Equal(t, "SELECT count() AS partitions, sum(rows) AS rows, sum(data_size) AS bytes FROM `t#.catalog` "+
+				"WHERE max_timestamp >= "+tt.want, payload["rawSql"])
+		})
+	}
 }
 
 func TestReadCatalogCounts_MissingValueIsAnError(t *testing.T) {
@@ -162,7 +196,7 @@ func TestReadCatalogCounts_MissingValueIsAnError(t *testing.T) {
 func TestEstimate_EmptyWindowIsCheap(t *testing.T) {
 	fixture := &estimateFixture{catalogFn: countsByTable(map[string]catalogCounts{"t": {}})}
 
-	result, err := newTestEstimator(fixture).Estimate(context.Background(), validationQuery("SELECT * FROM t WHERE ts > now() - 60"))
+	result, err := newTestEstimator(fixture).Estimate(context.Background(), validationQuery("SELECT * FROM t WHERE $__timeFilter(ts)"))
 
 	require.NoError(t, err)
 	assert.Equal(t, models.EstimateResult{Tier: models.TierCheap}, result)
@@ -171,7 +205,7 @@ func TestEstimate_EmptyWindowIsCheap(t *testing.T) {
 func TestEstimate_NullSumsOfAnEmptyWindowAreCheap(t *testing.T) {
 	fixture := &estimateFixture{nullSums: true, catalogFn: countsByTable(map[string]catalogCounts{"t": {}})}
 
-	result, err := newTestEstimator(fixture).Estimate(context.Background(), validationQuery("SELECT * FROM t WHERE ts > now() - 60"))
+	result, err := newTestEstimator(fixture).Estimate(context.Background(), validationQuery("SELECT * FROM t WHERE $__timeFilter(ts)"))
 
 	require.NoError(t, err)
 	assert.Equal(t, models.EstimateResult{Tier: models.TierCheap}, result)
@@ -245,7 +279,13 @@ func TestEstimate_ExceedsMaxPartitions(t *testing.T) {
 }
 
 func TestEstimate_SkipsUnestimable(t *testing.T) {
-	for _, sql := range []string{"SELECT * FROM numbers(3)", "SHOW TABLES"} {
+	for _, sql := range []string{
+		"SELECT * FROM numbers(3)",
+		"SHOW TABLES",
+		"SELECT * FROM t WHERE",
+		"SELECT * FROM t; SELECT * FROM u",
+		"INSERT INTO t SELECT * FROM u",
+	} {
 		t.Run(sql, func(t *testing.T) {
 			fixture := &estimateFixture{catalogFn: countsByTable(nil)}
 
