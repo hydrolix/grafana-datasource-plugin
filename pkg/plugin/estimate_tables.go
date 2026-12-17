@@ -164,7 +164,7 @@ func (collector *readCollector) readSource(sq *parser.SelectQuery, scopes [][]wi
 	}
 	joinTable, ok := sq.From.Expr.(*parser.JoinTableExpr)
 	if !ok || joinTable.Table == nil {
-		return fmt.Errorf("%w: reads %s", errUnestimable, parser.Format(sq.From.Expr))
+		return fmt.Errorf("%w: reads %T", errUnestimable, sq.From.Expr)
 	}
 	source := joinTable.Table.Expr
 	var qualifiers []string
@@ -191,7 +191,7 @@ func (collector *readCollector) readSource(sq *parser.SelectQuery, scopes [][]wi
 		}
 		return collector.readTable(sq, named, append(qualifiers, named.Table.Name))
 	}
-	return fmt.Errorf("%w: reads %s", errUnestimable, parser.Format(source))
+	return fmt.Errorf("%w: reads %T", errUnestimable, source)
 }
 
 // visibleAlias returns the body of the WITH alias name reads and the aliases

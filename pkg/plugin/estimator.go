@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/grafana/grafana-plugin-sdk-go/backend/log"
 	"github.com/grafana/grafana-plugin-sdk-go/data"
 	"github.com/hydrolix/clickhouse-sql-parser/parser"
 	"github.com/hydrolix/plugin/pkg/plugin/models"
@@ -43,24 +44,28 @@ func (estimator *ScanEstimator) Estimate(ctx context.Context, query models.HdxQu
 	estimateCtx, cancel := context.WithTimeout(ctx, catalogTimeout(query))
 	defer cancel()
 
+	stmts, parseErr := parser.NewParser(query.RawSQL).ParseStmts()
+	if parseErr != nil {
+		return estimateSkipped(parseFailure(parseErr)), nil
+	}
 	var selectQuery *parser.SelectQuery
-	if stmts, parseErr := parser.NewParser(query.RawSQL).ParseStmts(); parseErr == nil && len(stmts) == 1 {
+	if len(stmts) == 1 {
 		selectQuery, _ = stmts[0].(*parser.SelectQuery)
 	}
 	if selectQuery == nil {
-		return models.EstimateResult{Skipped: true}, nil
+		return estimateSkipped("not a single SELECT statement"), nil
 	}
 
 	reads, err := tableReads(estimateCtx, selectQuery, estimator.interpolator.macroTimeRange(&query), query.Headers,
 		estimator.metadataProvider.GetPK, estimator.metadataProvider.queryColumns)
 	if errors.Is(err, errUnestimable) {
-		return models.EstimateResult{Skipped: true}, nil
+		return estimateSkipped(err.Error()), nil
 	}
 	if err != nil {
 		return estimateFailure(ctx, estimateCtx, err)
 	}
 
-	// A table read more than once is queried once and counted per read.
+	// An identical read (table and window) is queried once and counted per read.
 	var distinctReads []tableRead
 	distinctIndex := map[tableRead]int{}
 	for _, read := range reads {
@@ -73,8 +78,12 @@ func (estimator *ScanEstimator) Estimate(ctx context.Context, query models.HdxQu
 	group, groupCtx := errgroup.WithContext(estimateCtx)
 	group.SetLimit(maxConcurrentCatalogQueries)
 	for index, read := range distinctReads {
-		group.Go(func() error {
-			var err error
+		group.Go(func() (err error) {
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					err = fmt.Errorf("catalog query panicked: %v", recovered)
+				}
+			}()
 			counts[index], err = estimator.countCatalog(groupCtx, query, read)
 			return err
 		})
@@ -125,44 +134,49 @@ func catalogSQL(read tableRead) string {
 	return sql
 }
 
-// readCatalogCounts reads partitions, rows and bytes from the first row.
+// readCatalogCounts reads partitions, rows and bytes from the first row. The
+// sums are NULL only over no partitions.
 func readCatalogCounts(frame *data.Frame) (catalogCounts, error) {
 	if frame == nil || len(frame.Fields) < 3 ||
 		slices.ContainsFunc(frame.Fields[:3], func(field *data.Field) bool { return field.Len() == 0 }) {
 		return catalogCounts{}, errors.New("catalog query returned no counts")
 	}
+	names := [3]string{"partition count", "row sum", "byte sum"}
 	var values [3]uint64
 	for index := range values {
-		value, err := counterValue(frame.Fields[index].At(0))
+		value, isNull, err := counterValue(frame.Fields[index].At(0))
 		if err != nil {
 			return catalogCounts{}, err
+		}
+		if isNull && (index == 0 || values[0] > 0) {
+			return catalogCounts{}, fmt.Errorf("catalog %s is NULL", names[index])
 		}
 		values[index] = value
 	}
 	return catalogCounts{partitions: values[0], rows: values[1], bytes: values[2]}, nil
 }
 
-func counterValue(cell any) (uint64, error) {
+func counterValue(cell any) (value uint64, isNull bool, err error) {
 	switch typed := cell.(type) {
 	case nil:
-		return 0, nil // sum() over no partitions is NULL
+		return 0, true, nil
 	case uint64:
-		return typed, nil
+		return typed, false, nil
 	case *uint64:
 		if typed == nil {
-			return 0, nil
+			return 0, true, nil
 		}
-		return *typed, nil
+		return *typed, false, nil
 	case int64:
 		if typed >= 0 {
-			return uint64(typed), nil
+			return uint64(typed), false, nil
 		}
 	case float64:
 		if typed >= 0 {
-			return uint64(typed), nil
+			return uint64(typed), false, nil
 		}
 	}
-	return 0, fmt.Errorf("catalog count has unexpected value %v (%T)", cell, cell)
+	return 0, false, fmt.Errorf("catalog count has unexpected value %v (%T)", cell, cell)
 }
 
 // catalogTimeout is the hdx_query_catalog_timeout_ms setting, else the default.
@@ -186,6 +200,26 @@ func positiveSetting(query models.HdxQuery, name string) (uint64, bool) {
 
 // estimateFailure treats any timeout as unavailable.
 func estimateFailure(ctx, estimateCtx context.Context, err error) (models.EstimateResult, error) {
-	return classifyFailure(ctx, estimateCtx, err, models.EstimateResult{Unavailable: msgEstimateTimedOut},
+	result, callerErr := classifyFailure(ctx, estimateCtx, err, models.EstimateResult{Unavailable: msgEstimateTimedOut},
 		func(text string) models.EstimateResult { return models.EstimateResult{Unavailable: text} })
+	if callerErr == nil {
+		timedOut := estimateCtx.Err() != nil || errors.Is(err, context.DeadlineExceeded)
+		log.DefaultLogger.Warn("scan estimate unavailable", "error", errorText(err), "timedOut", timedOut)
+	}
+	return result, callerErr
+}
+
+// estimateSkipped logs reason, which must carry no SQL.
+func estimateSkipped(reason string) models.EstimateResult {
+	log.DefaultLogger.Debug("scan estimate skipped", "reason", reason)
+	return models.EstimateResult{Skipped: true}
+}
+
+// parseFailure locates a parse error without the SQL its message quotes.
+func parseFailure(err error) string {
+	var parseError *parser.ParseError
+	if errors.As(err, &parseError) {
+		return fmt.Sprintf("parse error at line %d:%d", parseError.Line, parseError.Column)
+	}
+	return "parse error"
 }

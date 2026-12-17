@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
+	"github.com/grafana/grafana-plugin-sdk-go/backend/log"
 	"github.com/grafana/grafana-plugin-sdk-go/data"
 	"github.com/hydrolix/plugin/pkg/plugin/models"
 	"github.com/stretchr/testify/assert"
@@ -26,6 +28,8 @@ type estimateFixture struct {
 	catalogFn func(ctx context.Context, sql string) (catalogCounts, error)
 	// nullSums answers rows and bytes as NULL, as Nullable sum() columns do.
 	nullSums bool
+	// nullCount also answers count() as NULL.
+	nullCount bool
 	// describe answers the alias DESCRIBE when set.
 	describe *data.Frame
 }
@@ -55,8 +59,12 @@ func (fixture *estimateFixture) queryData(ctx context.Context, req *backend.Quer
 		}
 		// ClickHouse count() and sum() of UInt64 columns arrive as uint64.
 		if fixture.nullSums {
+			partitions := &counts.partitions
+			if fixture.nullCount {
+				partitions = nil
+			}
 			frame := data.NewFrame("",
-				data.NewField("partitions", nil, []uint64{counts.partitions}),
+				data.NewField("partitions", nil, []*uint64{partitions}),
 				data.NewField("rows", nil, []*uint64{nil}),
 				data.NewField("bytes", nil, []*uint64{nil}))
 			return respondWith(frame, dataQuery.RefID), nil
@@ -245,6 +253,47 @@ func TestEstimate_NullSumsOfAnEmptyWindowAreCheap(t *testing.T) {
 	assert.Equal(t, models.EstimateResult{Tier: models.TierCheap}, result)
 }
 
+func TestEstimate_NullSumsOverPartitionsAreUnavailable(t *testing.T) {
+	fixture := &estimateFixture{nullSums: true, catalogFn: countsByTable(map[string]catalogCounts{"t": {partitions: 4}})}
+
+	result, err := newTestEstimator(fixture).Estimate(context.Background(), validationQuery("SELECT * FROM t WHERE $__timeFilter(ts)"))
+
+	require.NoError(t, err)
+	assert.Equal(t, models.EstimateResult{Unavailable: "catalog row sum is NULL"}, result)
+}
+
+func TestEstimate_NullPartitionCountIsUnavailable(t *testing.T) {
+	fixture := &estimateFixture{nullSums: true, nullCount: true, catalogFn: countsByTable(map[string]catalogCounts{"t": {}})}
+
+	result, err := newTestEstimator(fixture).Estimate(context.Background(), validationQuery("SELECT * FROM t WHERE $__timeFilter(ts)"))
+
+	require.NoError(t, err)
+	assert.Equal(t, models.EstimateResult{Unavailable: "catalog partition count is NULL"}, result)
+}
+
+func TestReadCatalogCounts_NullByteSumOverPartitionsIsAnError(t *testing.T) {
+	rows := uint64(10)
+	frame := data.NewFrame("",
+		data.NewField("partitions", nil, []uint64{2}),
+		data.NewField("rows", nil, []*uint64{&rows}),
+		data.NewField("bytes", nil, []*uint64{nil}))
+
+	_, err := readCatalogCounts(frame)
+
+	assert.EqualError(t, err, "catalog byte sum is NULL")
+}
+
+func TestEstimate_PanickingCatalogQueryIsUnavailable(t *testing.T) {
+	fixture := &estimateFixture{catalogFn: func(context.Context, string) (catalogCounts, error) {
+		panic("driver bug")
+	}}
+
+	result, err := newTestEstimator(fixture).Estimate(context.Background(), validationQuery("SELECT * FROM t"))
+
+	require.NoError(t, err)
+	assert.Contains(t, result.Unavailable, "driver bug")
+}
+
 func TestEstimate_WholeTable(t *testing.T) {
 	fixture := &estimateFixture{catalogFn: countsByTable(map[string]catalogCounts{"t": {5, 10, 100}})}
 
@@ -343,4 +392,128 @@ func TestEstimate_CallerCancelled(t *testing.T) {
 	_, err := newTestEstimator(fixture).Estimate(ctx, validationQuery("SELECT * FROM t"))
 
 	assert.ErrorIs(t, err, context.Canceled)
+}
+
+// logCapture records the estimator's Warn and Debug calls; every other method
+// is the wrapped logger's.
+type logCapture struct {
+	log.Logger
+	mu      sync.Mutex
+	entries []capturedLog
+}
+
+type capturedLog struct {
+	level, message string
+	args           map[string]any
+}
+
+func (capture *logCapture) record(level, message string, args []any) {
+	fields := map[string]any{}
+	for index := 0; index+1 < len(args); index += 2 {
+		fields[fmt.Sprint(args[index])] = args[index+1]
+	}
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	capture.entries = append(capture.entries, capturedLog{level: level, message: message, args: fields})
+}
+
+func (capture *logCapture) Warn(message string, args ...any)  { capture.record("warn", message, args) }
+func (capture *logCapture) Debug(message string, args ...any) { capture.record("debug", message, args) }
+
+// estimateLogs returns the entries logged as message.
+func (capture *logCapture) estimateLogs(message string) []capturedLog {
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	var matching []capturedLog
+	for _, entry := range capture.entries {
+		if entry.message == message {
+			matching = append(matching, entry)
+		}
+	}
+	return matching
+}
+
+func captureLogs(t *testing.T) *logCapture {
+	t.Helper()
+	capture := &logCapture{Logger: log.DefaultLogger}
+	previous := log.DefaultLogger
+	log.DefaultLogger = capture
+	t.Cleanup(func() { log.DefaultLogger = previous })
+	return capture
+}
+
+func TestEstimate_LogsUnavailable(t *testing.T) {
+	tests := []struct {
+		name         string
+		catalogFn    func(ctx context.Context, sql string) (catalogCounts, error)
+		settings     []models.QuerySetting
+		wantError    string
+		wantTimedOut bool
+	}{
+		{
+			name: "failure",
+			catalogFn: func(context.Context, string) (catalogCounts, error) {
+				return catalogCounts{}, errors.New("Not enough privileges")
+			},
+			wantError: "Not enough privileges",
+		},
+		{
+			name: "timeout",
+			catalogFn: func(ctx context.Context, _ string) (catalogCounts, error) {
+				<-ctx.Done()
+				return catalogCounts{}, ctx.Err()
+			},
+			settings:     []models.QuerySetting{{Setting: "hdx_query_catalog_timeout_ms", Value: "20"}},
+			wantTimedOut: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			capture := captureLogs(t)
+			query := validationQuery("SELECT * FROM t WHERE secret_column = 'hunter2'")
+			query.QuerySettings = tt.settings
+			query.Headers = http.Header{"Authorization": []string{"Bearer user-token"}}
+
+			_, err := newTestEstimator(&estimateFixture{catalogFn: tt.catalogFn}).Estimate(context.Background(), query)
+
+			require.NoError(t, err)
+			logs := capture.estimateLogs("scan estimate unavailable")
+			require.Len(t, logs, 1)
+			assert.Equal(t, "warn", logs[0].level)
+			assert.Equal(t, tt.wantTimedOut, logs[0].args["timedOut"])
+			if tt.wantError != "" {
+				assert.Contains(t, logs[0].args["error"], tt.wantError)
+			}
+			logged := fmt.Sprint(logs[0].args)
+			assert.NotContains(t, logged, "hunter2")
+			assert.NotContains(t, logged, "user-token")
+		})
+	}
+}
+
+func TestEstimate_LogsWhySkippedWithoutSQL(t *testing.T) {
+	tests := []struct {
+		sql        string
+		wantReason string
+	}{
+		{"SELECT * FROM t WHERE x = 'hunter2' AND", "parse error at line 1:"},
+		{"SELECT 'hunter2'; SELECT 1", "not a single SELECT statement"},
+		{"SELECT * FROM url('https://user:hunter2@host/data.csv')", "query cannot be estimated"},
+		{"SELECT * FROM a JOIN b ON a.secret = 'hunter2'", "query cannot be estimated"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.sql, func(t *testing.T) {
+			capture := captureLogs(t)
+
+			result, err := newTestEstimator(&estimateFixture{catalogFn: countsByTable(nil)}).Estimate(context.Background(), validationQuery(tt.sql))
+
+			require.NoError(t, err)
+			require.True(t, result.Skipped)
+			logs := capture.estimateLogs("scan estimate skipped")
+			require.Len(t, logs, 1)
+			assert.Equal(t, "debug", logs[0].level)
+			assert.Contains(t, logs[0].args["reason"], tt.wantReason)
+			assert.NotContains(t, logs[0].args["reason"], "hunter2")
+		})
+	}
 }
