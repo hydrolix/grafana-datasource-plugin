@@ -54,13 +54,16 @@ func (settings ScanEstimateSettings) Rate(partitions, bytes uint64) CostTier {
 		bytesTier = TierExpensive
 	}
 
-	if partitionTier == TierExpensive || bytesTier == TierExpensive {
-		return TierExpensive
+	return worse(partitionTier, bytesTier)
+}
+
+var tierRank = map[CostTier]int{TierCheap: 0, TierRisky: 1, TierExpensive: 2}
+
+func worse(first, second CostTier) CostTier {
+	if tierRank[second] > tierRank[first] {
+		return second
 	}
-	if partitionTier == TierRisky || bytesTier == TierRisky {
-		return TierRisky
-	}
-	return TierCheap
+	return first
 }
 
 // EstimateResult is the scan estimate returned to the query editor.
@@ -88,25 +91,31 @@ func parseScanEstimateSettings(raw any) ScanEstimateSettings {
 		return settings
 	}
 
-	partitionsCheap, cheapOk := readThreshold(fields, "partitionsCheapBelow", true)
-	partitionsExpensive, expensiveOk := readThreshold(fields, "partitionsExpensiveAbove", true)
-	if cheapOk && expensiveOk && partitionsCheap < partitionsExpensive {
-		settings.PartitionsCheapBelow = uint64(partitionsCheap)
-		settings.PartitionsExpensiveAbove = uint64(partitionsExpensive)
-	} else if fields["partitionsCheapBelow"] != nil || fields["partitionsExpensiveAbove"] != nil {
-		log.DefaultLogger.Warn("scanEstimate partition thresholds ignored: want whole numbers with cheap below expensive")
+	if cheap, expensive, ok := readPair(fields, "partitionsCheapBelow", "partitionsExpensiveAbove", true,
+		"scanEstimate partition thresholds ignored: want whole numbers with cheap below expensive"); ok {
+		settings.PartitionsCheapBelow = uint64(cheap)
+		settings.PartitionsExpensiveAbove = uint64(expensive)
 	}
-
-	gibCheap, cheapOk := readThreshold(fields, "gibCheapBelow", false)
-	gibExpensive, expensiveOk := readThreshold(fields, "gibExpensiveAbove", false)
-	if cheapOk && expensiveOk && gibCheap < gibExpensive {
-		settings.GiBCheapBelow = gibCheap
-		settings.GiBExpensiveAbove = gibExpensive
-	} else if fields["gibCheapBelow"] != nil || fields["gibExpensiveAbove"] != nil {
-		log.DefaultLogger.Warn("scanEstimate GiB thresholds ignored: want non-negative numbers with cheap below expensive")
+	if cheap, expensive, ok := readPair(fields, "gibCheapBelow", "gibExpensiveAbove", false,
+		"scanEstimate GiB thresholds ignored: want non-negative numbers with cheap below expensive"); ok {
+		settings.GiBCheapBelow = cheap
+		settings.GiBExpensiveAbove = expensive
 	}
-
 	return settings
+}
+
+// readPair reads a cheap and an expensive threshold, cheap below expensive. A
+// pair that is set but invalid logs ignoredWarning and reports false.
+func readPair(fields map[string]any, cheapKey, expensiveKey string, wholeNumber bool, ignoredWarning string) (cheap, expensive float64, ok bool) {
+	cheap, cheapOk := readThreshold(fields, cheapKey, wholeNumber)
+	expensive, expensiveOk := readThreshold(fields, expensiveKey, wholeNumber)
+	if cheapOk && expensiveOk && cheap < expensive {
+		return cheap, expensive, true
+	}
+	if fields[cheapKey] != nil || fields[expensiveKey] != nil {
+		log.DefaultLogger.Warn(ignoredWarning)
+	}
+	return 0, 0, false
 }
 
 // readThreshold reads a non-negative finite number, also accepting numeric

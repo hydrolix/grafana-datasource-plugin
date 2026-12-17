@@ -92,16 +92,25 @@ func (v *QueryValidator) explain(ctx context.Context, q models.HdxQuery, sql str
 	return err
 }
 
-// failure treats any timeout as a warning: sqlds applies the datasource's own
-// query timeout, which may expire before ours.
+// failure treats any timeout as a warning.
 func failure(ctx, validateCtx context.Context, err error) (models.ValidationResult, error) {
+	return classifyFailure(ctx, validateCtx, err, models.ValidationResult{Warning: msgValidationTimedOut},
+		func(text string) models.ValidationResult { return models.ValidationResult{Error: text} })
+}
+
+// classifyFailure returns the caller's error when the caller is gone,
+// timedOut on any timeout, and otherwise failed with err's text. Any timeout
+// counts: sqlds applies the datasource's own query timeout, which may expire
+// before ownCtx's.
+func classifyFailure[Result any](ctx, ownCtx context.Context, err error, timedOut Result, failed func(string) Result) (Result, error) {
 	switch {
 	case ctx.Err() != nil:
-		return models.ValidationResult{}, ctx.Err()
-	case validateCtx.Err() != nil || errors.Is(err, context.DeadlineExceeded):
-		return models.ValidationResult{Warning: msgValidationTimedOut}, nil
+		var gone Result
+		return gone, ctx.Err()
+	case ownCtx.Err() != nil || errors.Is(err, context.DeadlineExceeded):
+		return timedOut, nil
 	default:
-		return models.ValidationResult{Error: errorText(err)}, nil
+		return failed(errorText(err)), nil
 	}
 }
 

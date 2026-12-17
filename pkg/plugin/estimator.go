@@ -48,12 +48,11 @@ func (estimator *ScanEstimator) Estimate(ctx context.Context, query models.HdxQu
 		return estimateFailure(ctx, estimateCtx, err)
 	}
 
-	stmts, parseErr := parser.NewParser(sql).ParseStmts()
-	if parseErr != nil || len(stmts) != 1 {
-		return models.EstimateResult{Skipped: true}, nil
+	var selectQuery *parser.SelectQuery
+	if stmts, parseErr := parser.NewParser(sql).ParseStmts(); parseErr == nil && len(stmts) == 1 {
+		selectQuery, _ = stmts[0].(*parser.SelectQuery)
 	}
-	selectQuery, ok := stmts[0].(*parser.SelectQuery)
-	if !ok {
+	if selectQuery == nil {
 		return models.EstimateResult{Skipped: true}, nil
 	}
 
@@ -68,8 +67,10 @@ func (estimator *ScanEstimator) Estimate(ctx context.Context, query models.HdxQu
 
 	// A table read more than once is queried once and counted per read.
 	var distinctReads []tableRead
+	distinctIndex := map[tableRead]int{}
 	for _, read := range reads {
-		if !slices.Contains(distinctReads, read) {
+		if _, seen := distinctIndex[read]; !seen {
+			distinctIndex[read] = len(distinctReads)
 			distinctReads = append(distinctReads, read)
 		}
 	}
@@ -89,7 +90,7 @@ func (estimator *ScanEstimator) Estimate(ctx context.Context, query models.HdxQu
 
 	var result models.EstimateResult
 	for _, read := range reads {
-		readCounts := counts[slices.Index(distinctReads, read)]
+		readCounts := counts[distinctIndex[read]]
 		result.Partitions += readCounts.partitions
 		result.Rows += readCounts.rows
 		result.Bytes += readCounts.bytes
@@ -118,12 +119,11 @@ func (estimator *ScanEstimator) countCatalog(ctx context.Context, query models.H
 }
 
 func catalogSQL(read tableRead) string {
-	var from strings.Builder
+	from := "`" + read.table + "#.catalog`"
 	if read.database != "" {
-		from.WriteString("`" + read.database + "`.")
+		from = "`" + read.database + "`." + from
 	}
-	from.WriteString("`" + read.table + "#.catalog`")
-	sql := "SELECT count() AS partitions, sum(rows) AS rows, sum(data_size) AS bytes FROM " + from.String()
+	sql := "SELECT count() AS partitions, sum(rows) AS rows, sum(data_size) AS bytes FROM " + from
 	if read.filter != "" {
 		sql += " WHERE " + read.filter
 	}
@@ -189,15 +189,8 @@ func positiveSetting(query models.HdxQuery, name string) (uint64, bool) {
 	return 0, false
 }
 
-// estimateFailure treats any timeout as unavailable: sqlds applies the
-// datasource's own query timeout, which may expire before ours.
+// estimateFailure treats any timeout as unavailable.
 func estimateFailure(ctx, estimateCtx context.Context, err error) (models.EstimateResult, error) {
-	switch {
-	case ctx.Err() != nil:
-		return models.EstimateResult{}, ctx.Err()
-	case estimateCtx.Err() != nil || errors.Is(err, context.DeadlineExceeded):
-		return models.EstimateResult{Unavailable: msgEstimateTimedOut}, nil
-	default:
-		return models.EstimateResult{Unavailable: errorText(err)}, nil
-	}
+	return classifyFailure(ctx, estimateCtx, err, models.EstimateResult{Unavailable: msgEstimateTimedOut},
+		func(text string) models.EstimateResult { return models.EstimateResult{Unavailable: text} })
 }
