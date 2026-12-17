@@ -681,10 +681,14 @@ describe("QueryEditor scan estimate", () => {
     });
   }
 
-  // One debounce for validation, then one for the estimate it unlocks.
+  // The estimate a validation unlocks starts at once, without its own debounce.
+  async function flushEstimate() {
+    await act(async () => {});
+  }
+
   async function flushValidationAndEstimate() {
     await flushDebounce();
-    await flushDebounce();
+    await flushEstimate();
   }
 
   it.each([undefined, false])(
@@ -750,12 +754,9 @@ describe("QueryEditor scan estimate", () => {
       unfilteredPrimaryKey: true,
     });
     render(<QueryEditor {...props} />);
+    expect(bar()).toHaveAttribute("data-estimate-status", "idle");
 
-    await flushDebounce();
-    expect(datasource.estimateQuery).not.toHaveBeenCalled();
-    expect(bar()).toHaveAttribute("data-estimate-status", "estimating");
-
-    await flushDebounce();
+    await flushValidationAndEstimate();
 
     expect(datasource.estimateQuery).toHaveBeenCalledTimes(1);
     const [query, context, requestId] = datasource.estimateQuery.mock.calls[0];
@@ -778,6 +779,8 @@ describe("QueryEditor scan estimate", () => {
 
     const movedRange = rangeEndingAt(minuteAligned + 120_000);
     rerender(<QueryEditor {...props} range={movedRange} />);
+    await flushEstimate();
+    expect(datasource.estimateQuery).toHaveBeenCalledTimes(2);
     await flushDebounce();
 
     expect(datasource.validateQuery).toHaveBeenCalledTimes(1);
@@ -867,7 +870,7 @@ describe("QueryEditor scan estimate", () => {
     rerender(
       <QueryEditor {...props} range={rangeEndingAt(minuteAligned + 120_000)} />
     );
-    await flushDebounce();
+    await flushEstimate();
     expect(bar()).toHaveAttribute("data-estimate-rows", "20");
 
     await act(async () =>
