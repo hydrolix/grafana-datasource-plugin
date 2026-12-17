@@ -10,30 +10,28 @@ Agreed 2026-12-16. Terms: `GLOSSARY.md`. Source decision: `docs/adr/0001-scan-es
 2. **Source.** One `` `table#.catalog` `` query per table read, over the
    existing connection with the same headers and query settings as `/validate`.
    No Config API.
-3. **Window.** From the query's own primary-key predicates after macro
-   expansion: top-level `AND` conjuncts of `WHERE`/`PREWHERE` using `>=`, `>`,
-   `<=`, `<`, `=`, `BETWEEN` against a column-free, row-invariant side, copied
-   verbatim into the catalog filter. Any other shape leaves that side open (larger but still an
-   upper bound).
-4. **Aliases.** An identity alias of the primary key (Hydrolix summary tables)
-   is the key. An alias that is a known non-decreasing function of the key
-   (`toStartOf*`, `toDate`, `toDateTime`) is applied to the catalog timestamps.
-   A SELECT alias reusing a key name may mean either the alias or the column;
-   each bound on such a name is the `OR` of the bound under either meaning,
-   each compared in its own type (timezone arguments and string or date
-   literals make neither meaning a safe stand-in for the other). Any
-   other alias derived from the key makes the table unestimable as an operand
-   of a top-level comparison; nested in `OR`, `NOT` or `IN` it leaves that side
-   open.
-5. **CTEs / subqueries.** Bounds also come from the SELECTs reading them, by the
-   validator's rule; several readers widen. Only through an allowlisted body: a
-   single branch; no `DISTINCT ON`, `LIMIT`, `LIMIT BY`, `OFFSET`, `TOP`,
-   `WINDOW` or window functions; plain `GROUP BY` only; the key passed through;
-   every consumer a single-source reader; predicate pushdown not disabled
-   (`enable_optimize_predicate_expression`, `query_plan_filter_push_down`).
-6. **Several tables.** Totals summed. If **any** table read cannot be estimated
-   (view, `system.*`, table function, `#.catalog`, unparseable SQL, unknown
-   alias), no estimate is shown.
+3. **Window.** The raw SQL is parsed, not interpolated. A table read is
+   bounded only by a dashboard time macro (`$__timeFilter`, `$__timeFilter_ms`,
+   `$__dateFilter`, `$__dateTimeFilter` / `$__dt`) that is a top-level `AND`
+   conjunct of its own SELECT's `WHERE` or `PREWHERE` and filters the table's
+   leading primary-key column, bare or qualified by the table's name or alias;
+   an argumentless `$__timeFilter` counts. The catalog filter is the range the
+   macro expands to (same rounding), widened to whole seconds, or whole days
+   for date macros. Every other read is a whole-table read: hard-coded ranges,
+   macros under `OR` or on other columns, bounds from CTE readers or outer
+   queries.
+4. **Aliases.** An identity alias of the primary key (Hydrolix summary tables:
+   ``reqTimeSec ALIAS `toStartOfDay(reqTimeSec)` ``) is the key; any other
+   alias is another column.
+5. **CTEs / subqueries.** Each body is its own SELECT, bounded only by its own
+   macros. A WITH alias body counts once per read of it; an unread one counts
+   nothing.
+6. **Several tables.** Totals summed. No estimate is shown for: a JOIN of any
+   kind (including `ARRAY JOIN` and comma joins), a table function, `system.*`
+   or `information_schema.*`, a name with `#` or a backtick, a table read by
+   `IN` or `dictGet*` / `joinGet*` / `dictHas` / `dictIsIn`, a WITH alias name
+   read out of its scope, a table without a single leading key column, a
+   statement reading no table, or SQL that is not one parseable SELECT.
 7. **Tier.** Worse of a partition rating and a byte rating. Cheap: < 100
    partitions / < 2 GiB. Expensive: > 1000 partitions / > 10 GiB. Risky:
    between. Colors: theme success / warning / error. Exceeding
@@ -43,8 +41,8 @@ Agreed 2026-12-16. Terms: `GLOSSARY.md`. Source decision: `docs/adr/0001-scan-es
    current key returned valid or the PK warning (not on error). Key = validation
    key + dashboard range floored to 1 minute. Per-table catalog queries run in
    parallel. `hdx_query_catalog_timeout_ms` (query/datasource setting, else
-   5000 ms) limits the whole estimate: interpolation, metadata lookups and
-   catalog queries. A newer key cancels the in-flight estimate.
+   5000 ms) limits the whole estimate: metadata lookups and catalog
+   queries. A newer key cancels the in-flight estimate.
 9. **Failure.** Catalog refused, timed out or errored: muted
    `Estimate unavailable`, reason in tooltip. Never blocks or colors the query.
 10. **Configuration.** Experimental, off by default. Config editor gets only an

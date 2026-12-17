@@ -165,8 +165,8 @@ Host Go picks up the wrong toolchain. See `build-plugin`.
   `data`; the envelope `error` is only for failing to validate. The frontend
   expands template variables, including the panel's `scopedVars`, first.
 - The experimental `/estimate` resource (`ScanEstimator`) sums each table's
-  `table#.catalog` aggregate over the query's own primary-key bounds (CTE and
-  subquery bounds count only through allowlisted bodies). It is skipped when
+  `table#.catalog` aggregate over the window of a dashboard time macro on its
+  primary key in its own SELECT; any other read is whole-table. It is skipped when
   any table can't be estimated, and is unavailable, not an error, when the
   catalog query fails or times out (`hdx_query_catalog_timeout_ms`, default
   5s). The editor shows it only when `jsonData.scanEstimate.enabled`;
