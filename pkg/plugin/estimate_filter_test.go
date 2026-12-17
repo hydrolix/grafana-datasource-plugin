@@ -286,20 +286,56 @@ func TestCatalogFilter(t *testing.T) {
 			name: "SELECT alias redefines the key as a monotonic call",
 			sql:  "SELECT toStartOfHour(ts) AS ts FROM t WHERE ts <= now()",
 			keys: tsKey,
-			want: "(toStartOfHour(min_timestamp) <= (now()))",
+			want: "((toStartOfHour(min_timestamp) <= (now())) OR (min_timestamp <= (now())))",
 		},
 		{
-			name: "SELECT alias redefining the key bounds it from below as the key",
+			name: "SELECT alias redefining the key bounds it from below by either meaning",
 			sql:  "SELECT toStartOfHour(ts) AS ts FROM t WHERE ts >= toDateTime(1) SETTINGS prefer_column_name_to_alias = 1",
 			keys: tsKey,
-			want: "(max_timestamp >= (toDateTime(1)))",
+			want: "((toStartOfHour(max_timestamp) >= (toDateTime(1))) OR (max_timestamp >= (toDateTime(1))))",
+		},
+		{
+			name: "SELECT alias redefining the key compared with a string",
+			sql:  "SELECT toStartOfHour(ts) AS ts FROM t WHERE ts >= '2026-12-16 00:00:00'",
+			keys: tsKey,
+			want: "((toStartOfHour(max_timestamp) >= ('2026-12-16 00:00:00')) OR (max_timestamp >= ('2026-12-16 00:00:00')))",
+		},
+		{
+			name: "SELECT alias redefining the key in another timezone",
+			sql:  "SELECT toDateTime(ts, 'Asia/Tokyo') AS ts FROM t WHERE ts >= '2026-12-16 00:00:00'",
+			keys: tsKey,
+			want: "((toDateTime(max_timestamp, 'Asia/Tokyo') >= ('2026-12-16 00:00:00')) OR " +
+				"(max_timestamp >= ('2026-12-16 00:00:00')))",
+		},
+		{
+			name: "SELECT alias rounding the key in another timezone",
+			sql:  "SELECT toStartOfDay(ts, 'Asia/Tokyo') AS ts FROM t WHERE ts >= '2026-12-16 00:00:00'",
+			keys: tsKey,
+			want: "((toStartOfDay(max_timestamp, 'Asia/Tokyo') >= ('2026-12-16 00:00:00')) OR " +
+				"(max_timestamp >= ('2026-12-16 00:00:00')))",
+		},
+		{
+			name: "SELECT alias redefining the key as a date in another timezone",
+			sql:  "SELECT toDate(ts, 'Pacific/Kiritimati') AS ts FROM t WHERE ts >= toDate('2026-12-16')",
+			keys: tsKey,
+			want: "((toDate(max_timestamp, 'Pacific/Kiritimati') >= (toDate('2026-12-16'))) OR " +
+				"(max_timestamp >= (toDate('2026-12-16'))))",
+		},
+		{
+			name:       "qualified key under a SELECT alias of the same name in another timezone",
+			sql:        "SELECT toDate(ts, 'Pacific/Kiritimati') AS ts FROM t WHERE t.ts <= toDateTime('2026-12-15 12:00:00', 'UTC')",
+			keys:       tsKey,
+			qualifiers: []string{"t"},
+			want: "((toDate(min_timestamp, 'Pacific/Kiritimati') <= (toDateTime('2026-12-15 12:00:00', 'UTC'))) OR " +
+				"(min_timestamp <= (toDateTime('2026-12-15 12:00:00', 'UTC'))))",
 		},
 		{
 			name: "SELECT alias redefines an identity alias as a monotonic call",
 			sql: "SELECT toStartOfInterval(reqTimeSec, INTERVAL 1 minute) AS reqTimeSec FROM t " +
 				"WHERE reqTimeSec >= toDateTime(1) AND reqTimeSec <= toDateTime(2)",
 			keys: keyColumns{column: "toStartOfDay(reqTimeSec)", identity: []string{"reqTimeSec"}},
-			want: "(max_timestamp >= (toDateTime(1))) AND (toStartOfInterval(min_timestamp, INTERVAL 1 minute) <= (toDateTime(2)))",
+			want: "((toStartOfInterval(max_timestamp, INTERVAL 1 minute) >= (toDateTime(1))) OR (max_timestamp >= (toDateTime(1)))) AND " +
+				"((toStartOfInterval(min_timestamp, INTERVAL 1 minute) <= (toDateTime(2))) OR (min_timestamp <= (toDateTime(2))))",
 		},
 		{
 			name: "SELECT alias redefines a monotonic alias as the same call",
@@ -312,14 +348,15 @@ func TestCatalogFilter(t *testing.T) {
 			name: "SELECT alias redefines a monotonic alias as another call",
 			sql:  "SELECT toStartOfHour(ts) AS day FROM t WHERE day >= toDateTime(1) AND day <= toDateTime(2)",
 			keys: dayKeys,
-			want: "(max_timestamp >= (toDateTime(1))) AND " +
-				"(least(toStartOfHour(min_timestamp), toStartOfDay(min_timestamp)) <= (toDateTime(2)))",
+			want: "((toStartOfHour(max_timestamp) >= (toDateTime(1))) OR (toStartOfDay(max_timestamp) >= (toDateTime(1)))) AND " +
+				"((toStartOfHour(min_timestamp) <= (toDateTime(2))) OR (toStartOfDay(min_timestamp) <= (toDateTime(2))))",
 		},
 		{
 			name: "SELECT alias redefines a monotonic alias as the key",
 			sql:  "SELECT ts AS day FROM t WHERE day >= toDateTime(1) AND day <= toDateTime(2)",
 			keys: dayKeys,
-			want: "(max_timestamp >= (toDateTime(1))) AND (toStartOfDay(min_timestamp) <= (toDateTime(2)))",
+			want: "((max_timestamp >= (toDateTime(1))) OR (toStartOfDay(max_timestamp) >= (toDateTime(1)))) AND " +
+				"((min_timestamp <= (toDateTime(2))) OR (toStartOfDay(min_timestamp) <= (toDateTime(2))))",
 		},
 		{
 			name: "SELECT alias redefines an opaque alias as the key",
@@ -405,14 +442,14 @@ func TestCatalogFilter(t *testing.T) {
 			sql:        "SELECT toStartOfDay(ts) AS ts FROM t WHERE t.ts > toDateTime(1)",
 			keys:       tsKey,
 			qualifiers: []string{"t"},
-			want:       "(max_timestamp >= (toDateTime(1)))",
+			want:       "((toStartOfDay(max_timestamp) >= (toDateTime(1))) OR (max_timestamp >= (toDateTime(1))))",
 		},
 		{
 			name:       "qualified key under a SELECT alias of the same name, upper bound",
 			sql:        "SELECT toStartOfHour(ts) AS ts FROM t WHERE t.ts <= toDateTime(2)",
 			keys:       tsKey,
 			qualifiers: []string{"t"},
-			want:       "(toStartOfHour(min_timestamp) <= (toDateTime(2)))",
+			want:       "((toStartOfHour(min_timestamp) <= (toDateTime(2))) OR (min_timestamp <= (toDateTime(2))))",
 		},
 		{
 			name:       "qualified key under a SELECT alias of another column",

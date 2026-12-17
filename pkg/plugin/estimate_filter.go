@@ -40,11 +40,10 @@ func (call monotonicCall) equal(other monotonicCall) bool {
 	return call.function == other.function && slices.Equal(call.extraArgs, other.extraArgs)
 }
 
-// catalogKey spells an operand naming the key over the catalog timestamps:
-// lower over max_timestamp in a lower bound, upper over min_timestamp in an
-// upper bound.
+// catalogKey holds the meanings an operand naming the key may have, each the
+// key or a monotonic call of it.
 type catalogKey struct {
-	lower, upper func(timestamp string) string
+	meanings []monotonicCall
 }
 
 var errUnestimable = errors.New("query cannot be estimated")
@@ -484,11 +483,25 @@ func comparisonBounds(key *catalogKey, operation parser.TokenKind, value parser.
 }
 
 func lowerBound(key *catalogKey, value parser.Expr) string {
-	return "(" + key.lower("max_timestamp") + " >= (" + parser.Format(value) + "))"
+	return key.bound("max_timestamp", ">=", value)
 }
 
 func upperBound(key *catalogKey, value parser.Expr) string {
-	return "(" + key.upper("min_timestamp") + " <= (" + parser.Format(value) + "))"
+	return key.bound("min_timestamp", "<=", value)
+}
+
+// bound compares each meaning of the key, over timestamp, with value; the
+// bound holds when any comparison does.
+func (key *catalogKey) bound(timestamp, operator string, value parser.Expr) string {
+	formatted := parser.Format(value)
+	comparisons := make([]string, 0, len(key.meanings))
+	for _, meaning := range key.meanings {
+		comparisons = append(comparisons, "("+meaning.apply(timestamp)+" "+operator+" ("+formatted+"))")
+	}
+	if len(comparisons) == 1 {
+		return comparisons[0]
+	}
+	return "(" + strings.Join(comparisons, " OR ") + ")"
 }
 
 // operandTimestamp returns how the catalog spells an operand naming the key,
@@ -509,31 +522,17 @@ func (references keyReferences) operandTimestamp(operand parser.Expr) (*catalogK
 // name is not the key.
 func (keys keyColumns) timestamp(name string) (*catalogKey, error) {
 	if call, ok := keys.meaning(name); ok {
-		return &catalogKey{lower: call.apply, upper: call.apply}, nil
+		return &catalogKey{meanings: []monotonicCall{call}}, nil
 	}
 	if meanings, ok := keys.ambiguous[name]; ok {
-		// Every meaning rounds the key down: a lower bound on either holds
-		// for the key, and an upper bound on the key holds for both.
-		return &catalogKey{
-			lower: monotonicCall{}.apply,
-			upper: func(timestamp string) string { return roundedDown(meanings, timestamp) },
-		}, nil
+		// Each meaning compares the value in its own type, so a bound holds
+		// for the rows read when it holds under either meaning.
+		return &catalogKey{meanings: meanings[:]}, nil
 	}
 	if slices.Contains(keys.opaque, name) {
 		return nil, fmt.Errorf("%w: `%s` is derived from the primary key", errUnestimable, name)
 	}
 	return nil, nil
-}
-
-// roundedDown spells the smaller of two meanings of timestamp.
-func roundedDown(meanings [2]monotonicCall, timestamp string) string {
-	switch {
-	case meanings[0].function == "":
-		return meanings[1].apply(timestamp)
-	case meanings[1].function == "":
-		return meanings[0].apply(timestamp)
-	}
-	return "least(" + meanings[0].apply(timestamp) + ", " + meanings[1].apply(timestamp) + ")"
 }
 
 // namedOperand returns the column an operand names: bare when bareNames, or

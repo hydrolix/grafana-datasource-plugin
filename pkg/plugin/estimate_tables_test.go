@@ -65,7 +65,10 @@ func TestTableReads(t *testing.T) {
 		{
 			name: "JOIN table's qualified key under a SELECT alias of the same name",
 			sql:  "SELECT toStartOfHour(ts) AS ts FROM a JOIN b ON a.id = b.id WHERE a.ts <= toDateTime(2)",
-			want: []tableRead{{table: "a", filter: "(toStartOfHour(min_timestamp) <= (toDateTime(2)))"}, {table: "b"}},
+			want: []tableRead{
+				{table: "a", filter: "((toStartOfHour(min_timestamp) <= (toDateTime(2))) OR (min_timestamp <= (toDateTime(2))))"},
+				{table: "b"},
+			},
 		},
 		{
 			name: "JOIN table's qualified key under a SELECT alias of another expression",

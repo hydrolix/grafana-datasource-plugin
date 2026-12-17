@@ -19,7 +19,9 @@ Agreed 2026-12-16. Terms: `GLOSSARY.md`. Source decision: `docs/adr/0001-scan-es
    is the key. An alias that is a known non-decreasing function of the key
    (`toStartOf*`, `toDate`, `toDateTime`) is applied to the catalog timestamps.
    A SELECT alias reusing a key name may mean either the alias or the column;
-   such a name bounds the raw key from below and the alias from above. Any
+   each bound on such a name is the `OR` of the bound under either meaning,
+   each compared in its own type (timezone arguments and string or date
+   literals make neither meaning a safe stand-in for the other). Any
    other alias derived from the key makes the table unestimable as an operand
    of a top-level comparison; nested in `OR`, `NOT` or `IN` it leaves that side
    open.
