@@ -40,8 +40,8 @@
  *   - Validation (fake timers): debounce, result mapping, failures,
  *     cancellation, stale responses, and what triggers re-validation.
  *   - Scan estimate (fake timers): the datasource toggle, gating on the
- *     validation result, minute-snapped range re-estimates, failures and
- *     stale responses.
+ *     validation result, the panel's own range, minute-snapped range
+ *     re-estimates, failures and stale responses.
  *
  * Not covered here:
  *   - The Query Type Select dropdown change (react-select portal — better
@@ -789,6 +789,47 @@ describe("QueryEditor scan estimate", () => {
     expect(datasource.estimateQuery.mock.calls[1][2]).toBe(
       datasource.estimateQuery.mock.calls[0][2]
     );
+  });
+
+  it("estimates over the range the panel ran with, not the dashboard range", async () => {
+    const panelRange = makeTimeRange(
+      dateTime(minuteAligned - 7 * 86_400_000),
+      dateTime(minuteAligned)
+    );
+    const props = makeEstimateProps(true, {
+      data: { request: { range: panelRange } } as any,
+    });
+    const datasource = props.datasource as any;
+    render(<QueryEditor {...props} />);
+
+    await flushValidationAndEstimate();
+
+    expect(datasource.estimateQuery).toHaveBeenCalledTimes(1);
+    expect(datasource.estimateQuery.mock.calls[0][1].range).toBe(panelRange);
+    expect(datasource.validateQuery.mock.calls[0][1].range).toBe(props.range);
+  });
+
+  it("re-estimates when only the panel's range moves", async () => {
+    const panelRangeEndingAt = (to: number) =>
+      makeTimeRange(dateTime(to - 7 * 86_400_000), dateTime(to));
+    const props = makeEstimateProps(true, {
+      data: { request: { range: panelRangeEndingAt(minuteAligned) } } as any,
+    });
+    const datasource = props.datasource as any;
+    const { rerender } = render(<QueryEditor {...props} />);
+    await flushValidationAndEstimate();
+
+    const movedRange = panelRangeEndingAt(minuteAligned - 86_400_000);
+    rerender(
+      <QueryEditor
+        {...props}
+        data={{ request: { range: movedRange } } as any}
+      />
+    );
+    await flushEstimate();
+
+    expect(datasource.estimateQuery).toHaveBeenCalledTimes(2);
+    expect(datasource.estimateQuery.mock.calls[1][1].range).toBe(movedRange);
   });
 
   it("does not re-estimate for a 20-second move within the same minute", async () => {

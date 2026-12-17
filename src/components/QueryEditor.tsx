@@ -221,7 +221,9 @@ export function QueryEditor(props: Props) {
   }
 
   // Estimates only a valid query or one warned of an unfiltered primary key,
-  // keyed by the minute-snapped range.
+  // keyed by the minute-snapped range. props.range is the dashboard range; the
+  // panel's last request carries its relative-time and time-shift overrides.
+  const estimateRange = panelRequest?.range ?? props.range;
   const estimateEnabled =
     props.datasource.instanceSettings.jsonData.scanEstimate?.enabled === true;
   const estimateReady =
@@ -230,13 +232,22 @@ export function QueryEditor(props: Props) {
       (validated?.status === "warning" &&
         validated.unfilteredPrimaryKey === true));
   const estimated = useKeyedAnalysis({
-    key: estimateKey(validationKey, props.range),
+    key: estimateKey(validationKey, estimateRange),
     enabled: estimateReady,
     debounceMs: 0,
     run: (requestId) =>
       props.datasource.estimateQuery(
         props.query,
-        interpolationContext,
+        {
+          ...interpolationContext,
+          range: estimateRange,
+          interval: estimateRange
+            ? deriveInterpolationInterval(
+                estimateRange,
+                panelRequest?.maxDataPoints
+              )
+            : "0ms",
+        },
         requestId
       ),
     toState: toEstimateState,
