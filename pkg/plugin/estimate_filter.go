@@ -148,45 +148,10 @@ func hasWindowFunction(sq *parser.SelectQuery) bool {
 func (g selectGraph) onlyReadAsSource(sq *parser.SelectQuery) bool {
 	for name, body := range g.cteBodies {
 		if slices.Contains(setBranches(body), sq) {
-			// newSelectGraph lists the statement itself first.
-			return mentions(g.selects[0], name) == len(g.readers[sq])
+			return g.mentions[name] == len(g.readers[sq])
 		}
 	}
 	return true
-}
-
-// mentions counts the identifiers in stmt that could name the WITH alias name:
-// not its definition, a qualifier, a database-qualified table or a function.
-func mentions(stmt *parser.SelectQuery, name string) int {
-	notUses := map[*parser.Ident]bool{}
-	count := 0
-	parser.Walk(stmt, func(node parser.Expr) bool {
-		switch named := node.(type) {
-		case *parser.CTEStmt:
-			if definition, ok := named.Expr.(*parser.Ident); ok {
-				notUses[definition] = true
-			}
-		case *parser.Path:
-			for _, field := range named.Fields {
-				notUses[field] = true
-			}
-		case *parser.NestedIdentifier:
-			notUses[named.Ident] = true
-			notUses[named.DotIdent] = true
-		case *parser.TableIdentifier:
-			if named.Database != nil {
-				notUses[named.Table] = true
-			}
-		case *parser.FunctionExpr:
-			notUses[named.Name] = true
-		case *parser.Ident:
-			if named.Name == name && !notUses[named] {
-				count++
-			}
-		}
-		return true
-	})
-	return count
 }
 
 // passedThrough reports whether sq's SELECT list exposes the key unchanged

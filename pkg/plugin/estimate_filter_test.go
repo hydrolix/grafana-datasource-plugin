@@ -239,6 +239,20 @@ func TestCatalogFilter(t *testing.T) {
 			want: "((max_timestamp >= (now() - 60)))",
 		},
 		{
+			name: "UNION ALL branch bounds the CTE it reads",
+			sql:  "WITH c AS (SELECT * FROM t) SELECT * FROM u UNION ALL SELECT * FROM c WHERE ts > now()",
+			keys: tsKey,
+			body: "c",
+			want: "((max_timestamp >= (now())))",
+		},
+		{
+			name: "EXCEPT branch bounds the CTE it reads",
+			sql:  "WITH c AS (SELECT * FROM t) SELECT * FROM u EXCEPT SELECT * FROM c WHERE ts > now()",
+			keys: tsKey,
+			body: "c",
+			want: "((max_timestamp >= (now())))",
+		},
+		{
 			name: "CTE also joined",
 			sql: "WITH c AS (SELECT * FROM t) SELECT * FROM c WHERE ts > now()-60 " +
 				"UNION ALL SELECT * FROM c JOIN o ON c.id=o.id",

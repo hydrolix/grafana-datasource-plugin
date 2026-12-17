@@ -260,16 +260,26 @@ type selectGraph struct {
 	selects   []*parser.SelectQuery
 	cteBodies map[string]*parser.SelectQuery
 	readers   map[*parser.SelectQuery][]*parser.SelectQuery
+	// mentions counts, by name, the identifiers that could name a WITH alias:
+	// not its definition, a qualifier, a database-qualified table or a function.
+	mentions map[string]int
 }
 
 func newSelectGraph(stmt *parser.SelectQuery) selectGraph {
 	graph := selectGraph{
 		cteBodies: map[string]*parser.SelectQuery{},
 		readers:   map[*parser.SelectQuery][]*parser.SelectQuery{},
+		mentions:  map[string]int{},
 	}
+	notMentions := map[*parser.Ident]bool{}
+	counted := map[*parser.Ident]bool{}
+	// Walk visits EXCEPT and INTERSECT branches twice, so each node counts once.
 	parser.Walk(stmt, func(node parser.Expr) bool {
 		switch n := node.(type) {
 		case *parser.CTEStmt:
+			if definition, ok := n.Expr.(*parser.Ident); ok {
+				notMentions[definition] = true
+			}
 			// Subquery-form CTEs store the name in Expr and the body in Alias.
 			if body, ok := n.Alias.(*parser.SelectQuery); ok {
 				if name, ok := cte.IdentName(n.Expr); ok {
@@ -277,9 +287,26 @@ func newSelectGraph(stmt *parser.SelectQuery) selectGraph {
 				}
 			}
 		case *parser.SelectQuery:
-			// Walk visits EXCEPT and INTERSECT branches twice.
 			if !slices.Contains(graph.selects, n) {
 				graph.selects = append(graph.selects, n)
+			}
+		case *parser.Path:
+			for _, field := range n.Fields {
+				notMentions[field] = true
+			}
+		case *parser.NestedIdentifier:
+			notMentions[n.Ident] = true
+			notMentions[n.DotIdent] = true
+		case *parser.TableIdentifier:
+			if n.Database != nil {
+				notMentions[n.Table] = true
+			}
+		case *parser.FunctionExpr:
+			notMentions[n.Name] = true
+		case *parser.Ident:
+			if !notMentions[n] && !counted[n] {
+				counted[n] = true
+				graph.mentions[n.Name]++
 			}
 		}
 		return true
