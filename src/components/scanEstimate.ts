@@ -1,13 +1,17 @@
-import { TimeRange } from "@grafana/data";
+import { DateTime, TimeRange } from "@grafana/data";
 import { EstimateResult, EstimateState } from "../types";
 
 const MS_PER_MINUTE = 60000;
 
 /** Re-estimates only when the validated query or the minute-snapped range changes. */
 export function estimateKey(validationKey: string, range?: TimeRange): string {
-  const from = range ? Math.floor(range.from.valueOf() / MS_PER_MINUTE) : 0;
-  const to = range ? Math.floor(range.to.valueOf() / MS_PER_MINUTE) : 0;
+  const from = range ? snapToMinute(range.from) : 0;
+  const to = range ? snapToMinute(range.to) : 0;
   return `${validationKey}|${from}|${to}`;
+}
+
+function snapToMinute(time: DateTime): number {
+  return Math.floor(time.valueOf() / MS_PER_MINUTE);
 }
 
 function scaled(value: number, base: number, units: string[]): string {
@@ -32,15 +36,7 @@ export function formatCount(count: number): string {
 }
 
 export function formatBytes(bytes: number): string {
-  const text = scaled(bytes, 1024, [
-    " B",
-    " KiB",
-    " MiB",
-    " GiB",
-    " TiB",
-    " PiB",
-  ]);
-  return text;
+  return scaled(bytes, 1024, [" B", " KiB", " MiB", " GiB", " TiB", " PiB"]);
 }
 
 export function estimateText(result: EstimateResult): string {

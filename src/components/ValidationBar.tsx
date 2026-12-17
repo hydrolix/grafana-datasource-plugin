@@ -18,13 +18,11 @@ export function toValidationState(result: ValidationResult): ValidationState {
     return { status: "error", message: result.error };
   }
   if (result.warning) {
-    return result.unfilteredPrimaryKey
-      ? {
-          status: "warning",
-          message: result.warning,
-          unfilteredPrimaryKey: true,
-        }
-      : { status: "warning", message: result.warning };
+    return {
+      status: "warning",
+      message: result.warning,
+      ...(result.unfilteredPrimaryKey && { unfilteredPrimaryKey: true }),
+    };
   }
   return { status: "valid" };
 }

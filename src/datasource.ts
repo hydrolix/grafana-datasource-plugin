@@ -331,31 +331,6 @@ export class DataSource extends DataSourceWithBackend<
     );
   }
 
-  /** Request body shared by the validate and estimate resources. */
-  private analysisRequestBody(
-    query: HdxQuery,
-    context: InterpolationContext,
-    querySource: string
-  ) {
-    return {
-      data: {
-        rawSql: this.prepareSql(query.rawSql, context.scopedVars),
-        range: context.range,
-        interval: context.interval,
-        filters: context.filters,
-        round: query.round,
-        querySettings: this.resolveQuerySettings(query, {
-          raw_query: () => query.rawSql,
-          query_source: () => querySource,
-          "panel.id": () => "",
-          "panel.name": () => "",
-          app: () => querySource,
-          ref_id: () => query.refId,
-        }),
-      },
-    };
-  }
-
   /** Resolves to undefined when cancelled by a newer call. */
   private async postAnalysis<Result>(
     resource: string,
@@ -373,7 +348,23 @@ export class DataSource extends DataSourceWithBackend<
     try {
       response = await this.postResource(
         resource,
-        this.analysisRequestBody(query, context, querySource),
+        {
+          data: {
+            rawSql: this.prepareSql(query.rawSql, context.scopedVars),
+            range: context.range,
+            interval: context.interval,
+            filters: context.filters,
+            round: query.round,
+            querySettings: this.resolveQuerySettings(query, {
+              raw_query: () => query.rawSql,
+              query_source: () => querySource,
+              "panel.id": () => "",
+              "panel.name": () => "",
+              app: () => querySource,
+              ref_id: () => query.refId,
+            }),
+          },
+        },
         // The bar shows failures; a toast would fire on every editing pause.
         { requestId, showErrorAlert: false }
       );
