@@ -32,6 +32,21 @@ type estimateFixture struct {
 	nullCount bool
 	// describe answers the alias DESCRIBE when set.
 	describe *data.Frame
+	// pk is the primary key the lookup answers; "" means ts.
+	pk string
+	// pkFn and describeFn, when set, run before the PK lookup and the
+	// DESCRIBE answer; an error fails that query.
+	pkFn, describeFn func(ctx context.Context) error
+}
+
+func (fixture *estimateFixture) failWith(ctx context.Context, check func(context.Context) error, refID string) *backend.QueryDataResponse {
+	if check == nil {
+		return nil
+	}
+	if err := check(ctx); err != nil {
+		return &backend.QueryDataResponse{Responses: map[string]backend.DataResponse{refID: {Error: err}}}
+	}
+	return nil
 }
 
 func (fixture *estimateFixture) queryData(ctx context.Context, req *backend.QueryDataRequest) (*backend.QueryDataResponse, error) {
@@ -42,8 +57,18 @@ func (fixture *estimateFixture) queryData(ctx context.Context, req *backend.Quer
 	dataQuery := req.Queries[0]
 	switch dataQuery.RefID {
 	case "pk_query":
-		return respondWith(frameOf([]string{"ts"}), dataQuery.RefID), nil
+		if failed := fixture.failWith(ctx, fixture.pkFn, dataQuery.RefID); failed != nil {
+			return failed, nil
+		}
+		primaryKey := fixture.pk
+		if primaryKey == "" {
+			primaryKey = "ts"
+		}
+		return respondWith(frameOf([]string{primaryKey}), dataQuery.RefID), nil
 	case "alias_query":
+		if failed := fixture.failWith(ctx, fixture.describeFn, dataQuery.RefID); failed != nil {
+			return failed, nil
+		}
 		if fixture.describe != nil {
 			return respondWith(fixture.describe, dataQuery.RefID), nil
 		}
@@ -329,6 +354,56 @@ func TestEstimate_TimeoutFromQuerySetting(t *testing.T) {
 		return catalogCounts{}, ctx.Err()
 	}}
 	query := validationQuery("SELECT * FROM t")
+	query.QuerySettings = []models.QuerySetting{{Setting: "hdx_query_catalog_timeout_ms", Value: "50"}}
+
+	start := time.Now()
+	result, err := newTestEstimator(fixture).Estimate(context.Background(), query)
+
+	require.NoError(t, err)
+	assert.Equal(t, models.EstimateResult{Unavailable: "timed out"}, result)
+	assert.Less(t, time.Since(start), time.Second)
+}
+
+func TestEstimate_MetadataFailuresAreUnavailable(t *testing.T) {
+	tests := []struct {
+		name    string
+		fixture *estimateFixture
+		sql     string
+	}{
+		{
+			name:    "primary-key lookup",
+			fixture: &estimateFixture{pkFn: func(context.Context) error { return errors.New("cluster unreachable") }},
+			sql:     "SELECT * FROM t WHERE $__timeFilter(ts)",
+		},
+		{
+			name:    "alias DESCRIBE",
+			fixture: &estimateFixture{describeFn: func(context.Context) error { return errors.New("cluster unreachable") }},
+			sql:     "SELECT * FROM t WHERE $__timeFilter(day)",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.fixture.catalogFn = countsByTable(map[string]catalogCounts{"t": {1, 1, 1}})
+
+			result, err := newTestEstimator(tt.fixture).Estimate(context.Background(), validationQuery(tt.sql))
+
+			require.NoError(t, err)
+			assert.Contains(t, result.Unavailable, "cluster unreachable")
+			assert.Equal(t, models.EstimateResult{Unavailable: result.Unavailable}, result)
+			assert.Empty(t, tt.fixture.catalogRequests())
+		})
+	}
+}
+
+func TestEstimate_PrimaryKeyLookupPastTheTimeoutIsUnavailable(t *testing.T) {
+	fixture := &estimateFixture{
+		catalogFn: countsByTable(nil),
+		pkFn: func(ctx context.Context) error {
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	}
+	query := validationQuery("SELECT * FROM t WHERE $__timeFilter(ts)")
 	query.QuerySettings = []models.QuerySetting{{Setting: "hdx_query_catalog_timeout_ms", Value: "50"}}
 
 	start := time.Now()

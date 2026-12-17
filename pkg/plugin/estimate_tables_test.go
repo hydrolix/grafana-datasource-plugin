@@ -5,10 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
+	"github.com/hydrolix/plugin/pkg/plugin/models"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -183,6 +187,16 @@ func TestTableReads(t *testing.T) {
 			name: "EXCEPT branch counts once",
 			sql:  "SELECT ts FROM t EXCEPT SELECT ts FROM u",
 			want: []tableRead{{table: "t"}, {table: "u"}},
+		},
+		{
+			name: "scalar WITH subquery is its own select",
+			sql:  "WITH (SELECT max(ts) FROM u) AS m SELECT count() FROM t WHERE $__timeFilter(ts)",
+			want: []tableRead{{table: "u"}, {table: "t", filter: readsWindow}},
+		},
+		{
+			name: "scalar WITH subquery named like the key shadows it",
+			sql:  "WITH (SELECT max(ts) FROM u) AS ts SELECT count() FROM t WHERE $__timeFilter(ts)",
+			want: []tableRead{{table: "u"}, {table: "t"}},
 		},
 		{
 			name: "scalar and IN subqueries are their own selects",
@@ -449,4 +463,107 @@ func TestTableReads_LooksAliasesUpOncePerTable(t *testing.T) {
 		{table: "t", filter: readsWindow}, {table: "t", filter: readsWindow}, {table: "u", filter: readsWindow},
 	}, got)
 	assert.Equal(t, map[string]int{"t": 1, "u": 1}, aliasCalls)
+}
+
+func TestTableReads_SelectRunsCap(t *testing.T) {
+	definitions := []string{"c0 AS (SELECT * FROM t WHERE $__timeFilter(ts))"}
+	for level := 1; level <= 11; level++ {
+		definitions = append(definitions, fmt.Sprintf("c%d AS (SELECT * FROM c%d UNION ALL SELECT * FROM c%d)", level, level-1, level-1))
+	}
+	sql := "WITH " + strings.Join(definitions, ", ") + " SELECT count() FROM c11"
+
+	start := time.Now()
+	_, err := tableReads(context.Background(), parseSelect(t, sql), readsRange, nil, tsKey, noColumns)
+
+	assert.ErrorIs(t, err, errUnestimable)
+	assert.Less(t, time.Since(start), time.Second)
+}
+
+var (
+	dateTimeLiteral   = regexp.MustCompile(`toDateTime\((-?\d+)\)`)
+	dateTime64Literal = regexp.MustCompile(`fromUnixTimestamp64Milli\((-?\d+)\)`)
+	dateLiteral       = regexp.MustCompile(`toDate\('(\d{4}-\d{2}-\d{2})'\)`)
+)
+
+// literalBounds returns the earliest and latest instant each time literal in
+// sql can match. A Date matches its whole day in any timezone from UTC-12 to
+// UTC+14.
+func literalBounds(t *testing.T, sql string) (earliest, latest []time.Time) {
+	t.Helper()
+	for _, match := range dateTimeLiteral.FindAllStringSubmatch(sql, -1) {
+		seconds, err := strconv.ParseInt(match[1], 10, 64)
+		require.NoError(t, err)
+		earliest, latest = append(earliest, time.Unix(seconds, 0)), append(latest, time.Unix(seconds, 0))
+	}
+	for _, match := range dateTime64Literal.FindAllStringSubmatch(sql, -1) {
+		millis, err := strconv.ParseInt(match[1], 10, 64)
+		require.NoError(t, err)
+		earliest, latest = append(earliest, time.UnixMilli(millis)), append(latest, time.UnixMilli(millis))
+	}
+	for _, match := range dateLiteral.FindAllStringSubmatch(sql, -1) {
+		day, err := time.Parse("2006-01-02", match[1])
+		require.NoError(t, err)
+		earliest, latest = append(earliest, day.Add(-14*time.Hour)), append(latest, day.AddDate(0, 0, 1).Add(12*time.Hour))
+	}
+	return earliest, latest
+}
+
+var catalogWindowBounds = regexp.MustCompile(`^max_timestamp >= toDateTime\((-?\d+)\) AND min_timestamp <= toDateTime\((-?\d+)\)$`)
+
+// The catalog window must contain every bound the expanded macro compares the
+// key with, or the estimate undercounts.
+func TestTableReads_WindowContainsTheExpandedMacro(t *testing.T) {
+	zone := time.FixedZone("UTC-11", -11*60*60)
+	tests := []struct {
+		sql, keyColumn string
+	}{
+		{"SELECT count() FROM t WHERE $__timeFilter(ts)", "ts"},
+		{"SELECT count() FROM t WHERE $__timeFilter_ms(ts)", "ts"},
+		{"SELECT count() FROM t WHERE $__timeFilter", "ts"},
+		{"SELECT count() FROM t WHERE $__dateFilter(d)", "d"},
+		{"SELECT count() FROM t WHERE $__dt(d, ts)", "ts"},
+		{"SELECT count() FROM t WHERE $__dt(d, ts)", "d"},
+	}
+	for _, location := range []*time.Location{time.UTC, zone} {
+		timeRange := backend.TimeRange{
+			From: time.Date(2026, 12, 16, 10, 0, 0, 400_000_000, location),
+			To:   time.Date(2026, 12, 16, 23, 59, 59, 700_000_000, location),
+		}
+		for _, round := range []string{"", "1m", "1h"} {
+			for _, tt := range tests {
+				name := fmt.Sprintf("%s/%s/round %q/key %s", location, tt.sql, round, tt.keyColumn)
+				t.Run(name, func(t *testing.T) {
+					fixture := &estimateFixture{pk: tt.keyColumn}
+					interpolator := newTestEstimator(fixture).interpolator
+					query := models.HdxQuery{RawSQL: tt.sql, TimeRange: timeRange, Round: round}
+					resolveKey := func(context.Context, http.Header, string, string) (string, error) { return tt.keyColumn, nil }
+
+					reads, err := tableReads(context.Background(), parseSelect(t, tt.sql), interpolator.macroTimeRange(&query), nil, resolveKey, noColumns)
+					require.NoError(t, err)
+					require.Len(t, reads, 1)
+					window := catalogWindowBounds.FindStringSubmatch(reads[0].filter)
+					require.NotNil(t, window, reads[0].filter)
+					windowFrom, err := strconv.ParseInt(window[1], 10, 64)
+					require.NoError(t, err)
+					windowTo, err := strconv.ParseInt(window[2], 10, 64)
+					require.NoError(t, err)
+
+					expanded, err := interpolator.interpolate(context.Background(), &query)
+					require.NoError(t, err)
+					otherColumnLiteral := dateLiteral
+					if tt.keyColumn != "ts" {
+						otherColumnLiteral = dateTimeLiteral
+					}
+					earliest, latest := literalBounds(t, otherColumnLiteral.ReplaceAllString(expanded, ""))
+					require.NotEmpty(t, earliest, expanded)
+					for _, bound := range earliest {
+						assert.LessOrEqual(t, windowFrom*1000, bound.UnixMilli(), "lower bound %s of %s", bound.UTC(), expanded)
+					}
+					for _, bound := range latest {
+						assert.GreaterOrEqual(t, windowTo*1000, bound.UnixMilli(), "upper bound %s of %s", bound.UTC(), expanded)
+					}
+				})
+			}
+		}
+	}
 }

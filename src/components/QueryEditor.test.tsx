@@ -832,6 +832,29 @@ describe("QueryEditor scan estimate", () => {
     expect(datasource.estimateQuery.mock.calls[1][1].range).toBe(movedRange);
   });
 
+  it("does not show a stale estimate while an edited query validates", async () => {
+    const props = makeEstimateProps(true);
+    const datasource = props.datasource as any;
+    const { rerender } = render(<QueryEditor {...props} />);
+    await flushValidationAndEstimate();
+    expect(bar()).toHaveAttribute("data-estimate-status", "ready");
+
+    rerender(
+      <QueryEditor {...props} query={{ ...props.query, rawSql: "SELECT 2" }} />
+    );
+    await flushEstimate();
+
+    expect(bar()).toHaveAttribute("data-status", "validating");
+    expect(bar()).toHaveAttribute("data-estimate-status", "idle");
+    expect(bar()).toHaveAttribute("data-estimate-rows", "");
+
+    await flushValidationAndEstimate();
+
+    expect(datasource.estimateQuery).toHaveBeenCalledTimes(2);
+    expect(datasource.estimateQuery.mock.calls[1][0].rawSql).toBe("SELECT 2");
+    expect(bar()).toHaveAttribute("data-estimate-status", "ready");
+  });
+
   it("does not re-estimate for a 20-second move within the same minute", async () => {
     const props = makeEstimateProps(true);
     const datasource = props.datasource as any;
