@@ -118,36 +118,13 @@ type Validator interface {
 // Validate puts query problems in the response data; the envelope error is
 // only for failing to validate.
 func Validate(v Validator, responseWriter http.ResponseWriter, req *http.Request) {
-	defer func() {
-		if r := recover(); r != nil {
-			log.DefaultLogger.Error("validate: recovered panic", "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
-			wrapError(responseWriter, fmt.Errorf("internal error while validating query: %v", r))
-		}
-	}()
-	if v == nil {
-		wrapError(responseWriter, errors.New("query validation is not configured"))
-		return
-	}
-	var request Request[QueryData]
-	if err := json.NewDecoder(req.Body).Decode(&request); err != nil {
-		wrapError(responseWriter, err)
-		return
-	}
-	hdxQuery, err := toHdxQuery(req, request.Data)
-	if err != nil {
-		wrapError(responseWriter, err)
-		return
-	}
-	result, err := v.Validate(req.Context(), hdxQuery)
-	if err != nil {
-		wrapError(responseWriter, err)
-		return
-	}
-	writeJSON(responseWriter, Response[models.ValidationResult]{
-		false,
-		"",
-		result,
-	})
+	serveAnalysis(analysis{
+		name:          "validate",
+		activity:      "validating query",
+		notConfigured: "query validation is not configured",
+	}, v != nil, func(ctx context.Context, query models.HdxQuery) (models.ValidationResult, error) {
+		return v.Validate(ctx, query)
+	}, responseWriter, req)
 }
 
 // Estimator is declared here because pkg/plugin imports pkg/api.
@@ -158,14 +135,34 @@ type Estimator interface {
 // Estimate reports an unavailable estimate in the response data; the envelope
 // error is only for failing to estimate.
 func Estimate(estimator Estimator, responseWriter http.ResponseWriter, req *http.Request) {
+	serveAnalysis(analysis{
+		name:          "estimate",
+		activity:      "estimating scan",
+		notConfigured: "scan estimate is not configured",
+	}, estimator != nil, func(ctx context.Context, query models.HdxQuery) (models.EstimateResult, error) {
+		return estimator.Estimate(ctx, query)
+	}, responseWriter, req)
+}
+
+// analysis names a query-analysis resource in its log and error messages.
+type analysis struct {
+	name          string // log prefix
+	activity      string // completes "internal error while …"
+	notConfigured string
+}
+
+// serveAnalysis decodes a query request, runs it through run and writes the
+// result; any failure to do so becomes the envelope error.
+func serveAnalysis[Result any](resource analysis, configured bool, run func(context.Context, models.HdxQuery) (Result, error),
+	responseWriter http.ResponseWriter, req *http.Request) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			log.DefaultLogger.Error("estimate: recovered panic", "panic", fmt.Sprint(recovered), "stack", string(debug.Stack()))
-			wrapError(responseWriter, fmt.Errorf("internal error while estimating scan: %v", recovered))
+			log.DefaultLogger.Error(resource.name+": recovered panic", "panic", fmt.Sprint(recovered), "stack", string(debug.Stack()))
+			wrapError(responseWriter, fmt.Errorf("internal error while %s: %v", resource.activity, recovered))
 		}
 	}()
-	if estimator == nil {
-		wrapError(responseWriter, errors.New("scan estimate is not configured"))
+	if !configured {
+		wrapError(responseWriter, errors.New(resource.notConfigured))
 		return
 	}
 	var request Request[QueryData]
@@ -178,12 +175,12 @@ func Estimate(estimator Estimator, responseWriter http.ResponseWriter, req *http
 		wrapError(responseWriter, err)
 		return
 	}
-	result, err := estimator.Estimate(req.Context(), hdxQuery)
+	result, err := run(req.Context(), hdxQuery)
 	if err != nil {
 		wrapError(responseWriter, err)
 		return
 	}
-	writeJSON(responseWriter, Response[models.EstimateResult]{
+	writeJSON(responseWriter, Response[Result]{
 		false,
 		"",
 		result,
