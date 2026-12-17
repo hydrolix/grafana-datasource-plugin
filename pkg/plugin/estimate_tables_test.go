@@ -76,6 +76,46 @@ func TestTableReads(t *testing.T) {
 			want: []tableRead{{table: "t"}},
 		},
 		{
+			name: "macro on a SELECT alias reusing the key name reads the whole table",
+			sql:  "SELECT toStartOfDay(ts) AS ts, count() FROM db.t WHERE $__timeFilter(ts) GROUP BY ts",
+			want: []tableRead{{database: "db", table: "t"}},
+		},
+		{
+			name: "macro on a WITH alias reusing the key name reads the whole table",
+			sql:  "WITH toStartOfDay(ts) AS ts SELECT count() FROM t WHERE $__timeFilter(ts)",
+			want: []tableRead{{table: "t"}},
+		},
+		{
+			name: "macro on an inline alias reusing the key name reads the whole table",
+			sql:  "SELECT count(), (toStartOfDay(ts) AS ts) + 1 FROM t WHERE $__timeFilter(ts)",
+			want: []tableRead{{table: "t"}},
+		},
+		{
+			name: "argumentless macro under an alias of the key name reads the whole table",
+			sql:  "SELECT toStartOfDay(ts) AS ts FROM t WHERE $__timeFilter",
+			want: []tableRead{{table: "t"}},
+		},
+		{
+			name: "alias reusing the key name in another SELECT reads the whole table",
+			sql:  "SELECT * FROM t WHERE $__timeFilter(ts) UNION ALL SELECT toStartOfDay(ts) AS ts FROM u",
+			want: []tableRead{{table: "t"}, {table: "u"}},
+		},
+		{
+			name: "qualified macro under an alias of the key name",
+			sql:  "SELECT toStartOfDay(ts) AS ts FROM t WHERE $__timeFilter(t.ts)",
+			want: []tableRead{{table: "t", filter: readsWindow}},
+		},
+		{
+			name: "key aliased to itself",
+			sql:  "SELECT ts AS ts, count() FROM t WHERE $__timeFilter(ts) GROUP BY ts",
+			want: []tableRead{{table: "t", filter: readsWindow}},
+		},
+		{
+			name: "table alias named like the key",
+			sql:  "SELECT count() FROM t AS ts WHERE $__timeFilter(ts)",
+			want: []tableRead{{table: "t", filter: readsWindow}},
+		},
+		{
 			name: "hard-coded range reads the whole table",
 			sql:  "SELECT count() FROM t WHERE ts > now() - INTERVAL 30 DAY",
 			want: []tableRead{{table: "t"}},
@@ -141,28 +181,34 @@ func TestTableReads(t *testing.T) {
 	}
 }
 
-func TestTableReads_DateMacrosWidenToWholeDays(t *testing.T) {
-	timeRange := backend.TimeRange{
-		From: time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC),
-		To:   time.Date(2026, 12, 17, 3, 0, 0, 0, time.UTC),
-	}
-	dayWindow := fmt.Sprintf("max_timestamp >= toDateTime(%d) AND min_timestamp <= toDateTime(%d)",
-		time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC).Unix(), time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC).Unix())
-	secondWindow := fmt.Sprintf("max_timestamp >= toDateTime(%d) AND min_timestamp <= toDateTime(%d)",
-		timeRange.From.Unix(), timeRange.To.Unix())
+func TestTableReads_DateMacrosWidenByTwoDays(t *testing.T) {
+	zone := time.FixedZone("UTC+14", 14*60*60)
 	tests := []struct {
-		sql  string
-		want string
+		name     string
+		location *time.Location
 	}{
-		{"SELECT count() FROM t WHERE $__dateFilter(ts)", dayWindow},
-		{"SELECT count() FROM t WHERE $__dateTimeFilter(ts, other)", dayWindow},
-		{"SELECT count() FROM t WHERE $__dateTimeFilter(ts, ts)", secondWindow},
+		{"UTC", time.UTC},
+		{"UTC+14", zone},
 	}
 	for _, tt := range tests {
-		t.Run(tt.sql, func(t *testing.T) {
-			got, err := tableReads(context.Background(), parseSelect(t, tt.sql), timeRange, nil, tsKey, noAliases)
-			require.NoError(t, err)
-			assert.Equal(t, []tableRead{{table: "t", filter: tt.want}}, got)
+		t.Run(tt.name, func(t *testing.T) {
+			timeRange := backend.TimeRange{
+				From: time.Date(2026, 12, 16, 10, 0, 0, 0, tt.location),
+				To:   time.Date(2026, 12, 17, 3, 0, 0, 0, tt.location),
+			}
+			dayWindow := fmt.Sprintf("max_timestamp >= toDateTime(%d) AND min_timestamp <= toDateTime(%d)",
+				time.Date(2026, 12, 14, 0, 0, 0, 0, tt.location).Unix(), time.Date(2026, 12, 20, 0, 0, 0, 0, tt.location).Unix())
+			secondWindow := fmt.Sprintf("max_timestamp >= toDateTime(%d) AND min_timestamp <= toDateTime(%d)",
+				timeRange.From.Unix(), timeRange.To.Unix())
+			for sql, want := range map[string]string{
+				"SELECT count() FROM t WHERE $__dateFilter(ts)":            dayWindow,
+				"SELECT count() FROM t WHERE $__dateTimeFilter(ts, other)": dayWindow,
+				"SELECT count() FROM t WHERE $__dateTimeFilter(ts, ts)":    secondWindow,
+			} {
+				got, err := tableReads(context.Background(), parseSelect(t, sql), timeRange, nil, tsKey, noAliases)
+				require.NoError(t, err)
+				assert.Equal(t, []tableRead{{table: "t", filter: want}}, got, sql)
+			}
 		})
 	}
 }
@@ -188,6 +234,12 @@ func TestTableReads_SummaryTableKeyAlias(t *testing.T) {
 			sql:       "SELECT count() FROM summary WHERE $__timeFilter(`toStartOfDay(reqTimeSec)`)",
 			wantCalls: 0,
 			want:      []tableRead{{table: "summary", filter: readsWindow}},
+		},
+		{
+			name:      "identity alias name redefined in the SELECT",
+			sql:       "SELECT toStartOfHour(reqTimeSec) AS reqTimeSec FROM summary WHERE $__timeFilter(reqTimeSec)",
+			wantCalls: 0,
+			want:      []tableRead{{table: "summary"}},
 		},
 		{
 			name:      "macro on an alias of another expression",
@@ -241,6 +293,7 @@ func TestTableReads_Unestimable(t *testing.T) {
 		"SELECT * FROM system.tables",
 		"SELECT * FROM information_schema.tables",
 		"SELECT * FROM `t#.catalog`",
+		"SELECT * FROM `db#x`.t",
 		"SELECT * FROM t WHERE id IN db.u",
 		"SELECT * FROM t WHERE id NOT IN u",
 		"SELECT * FROM t WHERE globalIn(id, u)",
@@ -303,13 +356,8 @@ func TestTableReads_PrimaryKey(t *testing.T) {
 	}
 }
 
-func TestTableReads_LooksMetadataUpOncePerTable(t *testing.T) {
-	pkCalls := map[string]int{}
+func TestTableReads_LooksAliasesUpOncePerTable(t *testing.T) {
 	aliasCalls := map[string]int{}
-	resolvePK := func(_ context.Context, _ http.Header, _ string, table string) (string, error) {
-		pkCalls[table]++
-		return "ts", nil
-	}
 	resolveAliases := func(_ context.Context, _ http.Header, _ string, table string) (map[string]string, error) {
 		aliasCalls[table]++
 		return map[string]string{"day": "ts"}, nil
@@ -317,10 +365,9 @@ func TestTableReads_LooksMetadataUpOncePerTable(t *testing.T) {
 	sql := "SELECT * FROM t WHERE $__timeFilter(day) UNION ALL SELECT * FROM t WHERE $__timeFilter(day) " +
 		"UNION ALL SELECT * FROM u WHERE $__timeFilter(day)"
 
-	got, err := tableReads(context.Background(), parseSelect(t, sql), readsRange, nil, resolvePK, resolveAliases)
+	got, err := tableReads(context.Background(), parseSelect(t, sql), readsRange, nil, tsKey, resolveAliases)
 
 	require.NoError(t, err)
 	assert.Len(t, got, 3)
-	assert.Equal(t, map[string]int{"t": 1, "u": 1}, pkCalls)
 	assert.Equal(t, map[string]int{"t": 1, "u": 1}, aliasCalls)
 }

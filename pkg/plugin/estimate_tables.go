@@ -33,7 +33,7 @@ const maxSelectRuns = 1000
 // tableReads lists every table read stmt makes, each bounded by a dashboard
 // time macro on its primary key in its own SELECT, or else whole.
 // errUnestimable when any source cannot be estimated; any other error is a
-// metadata failure. Each table's metadata is looked up once.
+// metadata failure. Each table's aliases are looked up once.
 func tableReads(ctx context.Context, stmt *parser.SelectQuery, timeRange backend.TimeRange, headers http.Header,
 	resolvePK pkResolver, resolveAliases aliasResolver) ([]tableRead, error) {
 	if reader := hiddenReader(stmt); reader != "" {
@@ -43,9 +43,11 @@ func tableReads(ctx context.Context, stmt *parser.SelectQuery, timeRange backend
 		ctx:            ctx,
 		headers:        headers,
 		timeRange:      timeRange,
-		resolvePK:      memoized(resolvePK),
-		resolveAliases: memoized(resolveAliases),
+		resolvePK:      resolvePK,
+		resolveAliases: resolveAliases,
+		aliases:        map[[2]string]map[string]string{},
 		withNames:      withAliasNames(stmt),
+		shadowed:       shadowedColumns(stmt),
 	}
 	if err := collector.visit(stmt, nil); err != nil {
 		return nil, err
@@ -54,22 +56,6 @@ func tableReads(ctx context.Context, stmt *parser.SelectQuery, timeRange backend
 		return nil, fmt.Errorf("%w: reads no table", errUnestimable)
 	}
 	return collector.reads, nil
-}
-
-// memoized answers repeated lookups of a table with its first successful answer.
-func memoized[T any](lookup func(context.Context, http.Header, string, string) (T, error)) func(context.Context, http.Header, string, string) (T, error) {
-	answers := map[[2]string]T{}
-	return func(ctx context.Context, headers http.Header, database, table string) (T, error) {
-		key := [2]string{database, table}
-		if answer, ok := answers[key]; ok {
-			return answer, nil
-		}
-		answer, err := lookup(ctx, headers, database, table)
-		if err == nil {
-			answers[key] = answer
-		}
-		return answer, err
-	}
 }
 
 // withAlias is a subquery-form WITH alias, `name AS (body)`.
@@ -84,7 +70,9 @@ type readCollector struct {
 	timeRange      backend.TimeRange
 	resolvePK      pkResolver
 	resolveAliases aliasResolver
-	withNames      []string // every WITH alias name in the statement
+	aliases        map[[2]string]map[string]string // by database and table
+	withNames      []string                        // every WITH alias name in the statement
+	shadowed       map[string]bool                 // see shadowedColumns
 	runs           int
 	reads          []tableRead
 }
@@ -176,7 +164,11 @@ func (collector *readCollector) readSource(sq *parser.SelectQuery, scopes [][]wi
 		return fmt.Errorf("%w: reads %s", errUnestimable, parser.Format(sq.From.Expr))
 	}
 	source := joinTable.Table.Expr
+	var qualifiers []string
 	if aliased, ok := source.(*parser.AliasExpr); ok {
+		if name, ok := cte.IdentName(aliased.Alias); ok {
+			qualifiers = append(qualifiers, name)
+		}
 		source = aliased.Expr
 	}
 	switch named := source.(type) {
@@ -194,13 +186,14 @@ func (collector *readCollector) readSource(sq *parser.SelectQuery, scopes [][]wi
 				return fmt.Errorf("%w: %s names a WITH alias out of scope", errUnestimable, named.Table.Name)
 			}
 		}
-		return collector.readTable(sq, named)
+		return collector.readTable(sq, named, append(qualifiers, named.Table.Name))
 	}
 	return fmt.Errorf("%w: reads %s", errUnestimable, parser.Format(source))
 }
 
 // visibleAlias returns the body of the WITH alias name reads and the aliases
-// that body can read: those defined before it.
+// that body can read: those defined before it. ClickHouse also resolves
+// forward references; skipping them is conservative.
 func visibleAlias(scopes [][]withAlias, name string) (*parser.SelectQuery, [][]withAlias, bool) {
 	for level, aliases := range slices.Backward(scopes) {
 		for index, alias := range slices.Backward(aliases) {
@@ -228,10 +221,11 @@ func withAliasNames(stmt *parser.SelectQuery) []string {
 	return names
 }
 
-// readTable looks up table's primary key and collects its read in sq.
-func (collector *readCollector) readTable(sq *parser.SelectQuery, table *parser.TableIdentifier) error {
+// readTable looks up table's primary key and collects its read in sq, where
+// qualifiers name the table.
+func (collector *readCollector) readTable(sq *parser.SelectQuery, table *parser.TableIdentifier, qualifiers []string) error {
 	read := tableRead{database: databaseOf(table), table: table.Table.Name}
-	if slices.Contains(systemDatabases, read.database) || strings.ContainsAny(read.table, "#`") {
+	if slices.Contains(systemDatabases, read.database) || strings.ContainsAny(read.database+read.table, "#`") {
 		return fmt.Errorf("%w: %s has no partition catalog", errUnestimable, parser.Format(table))
 	}
 	primaryKey, err := collector.resolvePK(collector.ctx, collector.headers, read.database, read.table)
@@ -245,7 +239,7 @@ func (collector *readCollector) readTable(sq *parser.SelectQuery, table *parser.
 	if !ok {
 		return fmt.Errorf("%w: %s has no leading primary-key column", errUnestimable, parser.Format(table))
 	}
-	read.filter, err = collector.catalogFilter(sq, read, keyColumn)
+	read.filter, err = collector.catalogFilter(sq, read, keyColumn, qualifiers)
 	if err != nil {
 		return err
 	}
@@ -255,33 +249,92 @@ func (collector *readCollector) readTable(sq *parser.SelectQuery, table *parser.
 
 // catalogFilter bounds read to the window of the first range filter in sq on
 // keyColumn or an identity ALIAS of it, or returns "" for a whole-table read.
-func (collector *readCollector) catalogFilter(sq *parser.SelectQuery, read tableRead, keyColumn string) (string, error) {
-	filters := rangeFilters(sq, sourceQualifiers(sq))
+func (collector *readCollector) catalogFilter(sq *parser.SelectQuery, read tableRead, keyColumn string, qualifiers []string) (string, error) {
+	filters := rangeFilters(sq, qualifiers)
+	otherColumns := false
 	for _, filter := range filters {
-		if filter.column == "" || filter.column == keyColumn {
+		column := collector.filteredColumn(filter, keyColumn)
+		if column == keyColumn {
 			return catalogWindow(collector.timeRange, filter.byDay), nil
 		}
+		otherColumns = otherColumns || column != ""
 	}
-	if len(filters) == 0 {
+	if !otherColumns {
 		return "", nil
 	}
-	aliases, err := collector.resolveAliases(collector.ctx, collector.headers, read.database, read.table)
-	if err != nil {
-		return "", err
+	tableKey := [2]string{read.database, read.table}
+	aliases, looked := collector.aliases[tableKey]
+	if !looked {
+		var err error
+		aliases, err = collector.resolveAliases(collector.ctx, collector.headers, read.database, read.table)
+		if err != nil {
+			return "", err
+		}
+		collector.aliases[tableKey] = aliases
 	}
 	keyAliases := identityAliases(aliases, keyColumn)
 	for _, filter := range filters {
-		if slices.Contains(keyAliases, filter.column) {
+		if slices.Contains(keyAliases, collector.filteredColumn(filter, keyColumn)) {
 			return catalogWindow(collector.timeRange, filter.byDay), nil
 		}
 	}
 	return "", nil
 }
 
+// filteredColumn returns the column filter compares, or "" when its bare name
+// reads an alias instead.
+func (collector *readCollector) filteredColumn(filter rangeFilter, keyColumn string) string {
+	column := filter.column
+	if column == "" {
+		column = keyColumn
+	}
+	if !filter.qualified && collector.shadowed[column] {
+		return ""
+	}
+	return column
+}
+
+// shadowedColumns returns the names stmt aliases to anything but the column of
+// that name. ClickHouse resolves a bare name to such an alias, so a macro on it
+// filters the alias, not the column.
+func shadowedColumns(stmt *parser.SelectQuery) map[string]bool {
+	shadowed := map[string]bool{}
+	define := func(alias *parser.Ident, expr parser.Expr) {
+		if alias == nil {
+			return
+		}
+		if column, isColumn := cte.IdentName(unwrapParens(expr)); !isColumn || column != alias.Name {
+			shadowed[alias.Name] = true
+		}
+	}
+	parser.Walk(stmt, func(node parser.Expr) bool {
+		switch definition := node.(type) {
+		case *parser.SelectItem:
+			define(definition.Alias, definition.Expr)
+		case *parser.ColumnExpr:
+			define(definition.Alias, definition.Expr)
+		case *parser.AliasExpr:
+			switch definition.Expr.(type) {
+			case *parser.TableIdentifier, *parser.TableFunctionExpr, *parser.SubQuery, *parser.SelectQuery:
+			default:
+				alias, _ := definition.Alias.(*parser.Ident)
+				define(alias, definition.Expr)
+			}
+		case *parser.CTEStmt:
+			if alias, ok := definition.Alias.(*parser.Ident); ok {
+				define(alias, definition.Expr)
+			}
+		}
+		return true
+	})
+	return shadowed
+}
+
 // rangeFilter is a column a dashboard time macro filters to the dashboard range.
 type rangeFilter struct {
-	column string // "" for an argumentless macro, which filters the table's primary key
-	byDay  bool   // compared as a Date
+	column    string // "" for an argumentless macro, which filters the table's primary key
+	qualified bool
+	byDay     bool // compared as a Date
 }
 
 // rangeFilters returns the range filters of the dashboard time macros that are
@@ -290,8 +343,8 @@ type rangeFilter struct {
 func rangeFilters(sq *parser.SelectQuery, qualifiers []string) []rangeFilter {
 	var filters []rangeFilter
 	addColumn := func(arg parser.Expr, byDay bool) {
-		if column, ok := qualifiedColumn(arg, qualifiers); ok {
-			filters = append(filters, rangeFilter{column: column, byDay: byDay})
+		if column, qualified, ok := qualifiedColumn(arg, qualifiers); ok {
+			filters = append(filters, rangeFilter{column: column, qualified: qualified, byDay: byDay})
 		}
 	}
 	for _, conjunct := range whereConjuncts(sq) {
@@ -330,20 +383,22 @@ func macroCall(conjunct parser.Expr) (string, []parser.Expr) {
 
 // qualifiedColumn returns the column arg names, bare or qualified by one of
 // qualifiers.
-func qualifiedColumn(arg parser.Expr, qualifiers []string) (string, bool) {
+func qualifiedColumn(arg parser.Expr, qualifiers []string) (column string, qualified bool, ok bool) {
 	switch reference := unwrapParens(arg).(type) {
 	case *parser.Ident:
-		return reference.Name, true
+		return reference.Name, false, true
 	case *parser.Path:
 		if len(reference.Fields) == 2 && slices.Contains(qualifiers, reference.Fields[0].Name) {
-			return reference.Fields[1].Name, true
+			return reference.Fields[1].Name, true, true
 		}
 	}
-	return "", false
+	return "", false, false
 }
 
 // catalogWindow is the catalog filter for the partitions overlapping
-// timeRange, widened to whole seconds, or to whole days when byDay.
+// timeRange, widened to whole seconds, or when byDay to whole days and two
+// more on each side: the macro and ClickHouse may each read the Date in
+// another timezone than timeRange's.
 func catalogWindow(timeRange backend.TimeRange, byDay bool) string {
 	from := timeRange.From.Truncate(time.Second)
 	to := timeRange.To.Truncate(time.Second)
@@ -351,13 +406,13 @@ func catalogWindow(timeRange backend.TimeRange, byDay bool) string {
 		to = to.Add(time.Second)
 	}
 	if byDay {
-		from = startOfDay(timeRange.From)
-		to = startOfDay(timeRange.To).AddDate(0, 0, 1)
+		from = startOfDay(timeRange.From).AddDate(0, 0, -2)
+		to = startOfDay(timeRange.To).AddDate(0, 0, 3)
 	}
 	return fmt.Sprintf("max_timestamp >= %s AND min_timestamp <= %s", timeToDateTime(from), timeToDateTime(to))
 }
 
-// startOfDay is the start of the day timeToDate formats moment as.
+// startOfDay is the start of moment's day in its own location.
 func startOfDay(moment time.Time) time.Time {
 	year, month, day := moment.Date()
 	return time.Date(year, month, day, 0, 0, 0, 0, moment.Location())
@@ -398,27 +453,6 @@ func unwrapParens(expr parser.Expr) parser.Expr {
 			return expr
 		}
 	}
-}
-
-// sourceQualifiers returns the names a qualified column may use for sq's
-// FROM table: its alias and its name.
-func sourceQualifiers(sq *parser.SelectQuery) []string {
-	joinTable, ok := sq.From.Expr.(*parser.JoinTableExpr)
-	if !ok || joinTable.Table == nil {
-		return nil
-	}
-	var names []string
-	named := joinTable.Table.Expr
-	if aliased, ok := named.(*parser.AliasExpr); ok {
-		if name, ok := cte.IdentName(aliased.Alias); ok {
-			names = append(names, name)
-		}
-		named = aliased.Expr
-	}
-	if table, ok := named.(*parser.TableIdentifier); ok && table.Table != nil {
-		names = append(names, table.Table.Name)
-	}
-	return names
 }
 
 // hiddenReader returns the first function or IN in stmt that reads a table
