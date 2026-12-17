@@ -26,6 +26,8 @@ type estimateFixture struct {
 	catalogFn func(ctx context.Context, sql string) (catalogCounts, error)
 	// nullSums answers rows and bytes as NULL, as Nullable sum() columns do.
 	nullSums bool
+	// describe answers the alias DESCRIBE when set.
+	describe *data.Frame
 }
 
 func (fixture *estimateFixture) queryData(ctx context.Context, req *backend.QueryDataRequest) (*backend.QueryDataResponse, error) {
@@ -38,6 +40,9 @@ func (fixture *estimateFixture) queryData(ctx context.Context, req *backend.Quer
 	case "pk_query":
 		return respondWith(frameOf([]string{"ts"}), dataQuery.RefID), nil
 	case "alias_query":
+		if fixture.describe != nil {
+			return respondWith(fixture.describe, dataQuery.RefID), nil
+		}
 		return respondWith(frameOf([]string{"ts"}, []string{"DateTime"}, []string{""}, []string{""}), dataQuery.RefID), nil
 	case "scan_estimate":
 		var payload map[string]any
@@ -180,6 +185,35 @@ func TestEstimate_RoundsTheWindowAsTheMacroDoes(t *testing.T) {
 				"WHERE max_timestamp >= "+tt.want, payload["rawSql"])
 		})
 	}
+}
+
+func TestEstimate_DateAliasOfTheKeyWidensByDays(t *testing.T) {
+	fixture := &estimateFixture{
+		catalogFn: countsByTable(map[string]catalogCounts{"t": {1, 1, 1}}),
+		describe: frameOf(
+			[]string{"ts", "day", "minute"},
+			[]string{"DateTime", "Date", "DateTime64(3)"},
+			[]string{"", "ALIAS", "ALIAS"},
+			[]string{"", "ts", "ts"}),
+	}
+	estimator := newTestEstimator(fixture)
+	query := validationQuery("SELECT * FROM t WHERE $__timeFilter(day) UNION ALL SELECT * FROM t WHERE $__timeFilter(minute)")
+
+	result, err := estimator.Estimate(context.Background(), query)
+
+	require.NoError(t, err)
+	assert.True(t, result.WholeTable)
+	var sqls []string
+	for _, req := range fixture.catalogRequests() {
+		var payload map[string]any
+		require.NoError(t, json.Unmarshal(req.Queries[0].JSON, &payload))
+		sqls = append(sqls, payload["rawSql"].(string))
+	}
+	catalogFrom := "SELECT count() AS partitions, sum(rows) AS rows, sum(data_size) AS bytes FROM `t#.catalog`"
+	assert.ElementsMatch(t, []string{
+		catalogFrom + " WHERE " + catalogWindow(estimator.interpolator.macroTimeRange(&query), true),
+		catalogFrom,
+	}, sqls)
 }
 
 func TestReadCatalogCounts_MissingValueIsAnError(t *testing.T) {

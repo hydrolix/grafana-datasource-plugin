@@ -33,9 +33,9 @@ const maxSelectRuns = 1000
 // tableReads lists every table read stmt makes, each bounded by a dashboard
 // time macro on its primary key in its own SELECT, or else whole.
 // errUnestimable when any source cannot be estimated; any other error is a
-// metadata failure. Each table's aliases are looked up once.
+// metadata failure. Each table's columns are looked up once.
 func tableReads(ctx context.Context, stmt *parser.SelectQuery, timeRange backend.TimeRange, headers http.Header,
-	resolvePK pkResolver, resolveAliases aliasResolver) ([]tableRead, error) {
+	resolvePK pkResolver, resolveColumns columnResolver) ([]tableRead, error) {
 	if reader := hiddenReader(stmt); reader != "" {
 		return nil, fmt.Errorf("%w: reads through %s", errUnestimable, reader)
 	}
@@ -44,8 +44,8 @@ func tableReads(ctx context.Context, stmt *parser.SelectQuery, timeRange backend
 		headers:        headers,
 		timeRange:      timeRange,
 		resolvePK:      resolvePK,
-		resolveAliases: resolveAliases,
-		aliases:        map[[2]string]map[string]string{},
+		resolveColumns: resolveColumns,
+		columns:        map[[2]string]tableColumns{},
 		withNames:      withAliasNames(stmt),
 		shadowed:       shadowedColumns(stmt),
 	}
@@ -58,6 +58,9 @@ func tableReads(ctx context.Context, stmt *parser.SelectQuery, timeRange backend
 	return collector.reads, nil
 }
 
+// columnResolver matches MetadataProvider.queryColumns, injectable for tests.
+type columnResolver func(ctx context.Context, headers http.Header, database, table string) (tableColumns, error)
+
 // withAlias is a subquery-form WITH alias, `name AS (body)`.
 type withAlias struct {
 	name string
@@ -69,10 +72,10 @@ type readCollector struct {
 	headers        http.Header
 	timeRange      backend.TimeRange
 	resolvePK      pkResolver
-	resolveAliases aliasResolver
-	aliases        map[[2]string]map[string]string // by database and table
-	withNames      []string                        // every WITH alias name in the statement
-	shadowed       map[string]bool                 // see shadowedColumns
+	resolveColumns columnResolver
+	columns        map[[2]string]tableColumns // by database and table
+	withNames      []string                   // every WITH alias name in the statement
+	shadowed       map[string]bool            // see shadowedColumns
 	runs           int
 	reads          []tableRead
 }
@@ -248,7 +251,9 @@ func (collector *readCollector) readTable(sq *parser.SelectQuery, table *parser.
 }
 
 // catalogFilter bounds read to the window of the first range filter in sq on
-// keyColumn or an identity ALIAS of it, or returns "" for a whole-table read.
+// keyColumn, else on an identity ALIAS of it: one declared with keyColumn's
+// type, or with type Date or Date32, which widens the window to whole days.
+// It returns "" for a whole-table read.
 func (collector *readCollector) catalogFilter(sq *parser.SelectQuery, read tableRead, keyColumn string, qualifiers []string) (string, error) {
 	filters := rangeFilters(sq, qualifiers)
 	otherColumns := false
@@ -263,22 +268,45 @@ func (collector *readCollector) catalogFilter(sq *parser.SelectQuery, read table
 		return "", nil
 	}
 	tableKey := [2]string{read.database, read.table}
-	aliases, looked := collector.aliases[tableKey]
+	columns, looked := collector.columns[tableKey]
 	if !looked {
 		var err error
-		aliases, err = collector.resolveAliases(collector.ctx, collector.headers, read.database, read.table)
+		columns, err = collector.resolveColumns(collector.ctx, collector.headers, read.database, read.table)
 		if err != nil {
 			return "", err
 		}
-		collector.aliases[tableKey] = aliases
+		collector.columns[tableKey] = columns
 	}
-	keyAliases := identityAliases(aliases, keyColumn)
+	keyType := columns.types[keyColumn]
+	keyAliases := identityAliases(columns.aliases, keyColumn)
 	for _, filter := range filters {
-		if slices.Contains(keyAliases, collector.filteredColumn(filter, keyColumn)) {
+		column := collector.filteredColumn(filter, keyColumn)
+		if !slices.Contains(keyAliases, column) {
+			continue
+		}
+		switch aliasType := columns.types[column]; {
+		case keyType != "" && aliasType == keyType:
 			return catalogWindow(collector.timeRange, filter.byDay), nil
+		case isDateType(aliasType):
+			return catalogWindow(collector.timeRange, true), nil
 		}
 	}
 	return "", nil
+}
+
+// isDateType reports whether columnType is Date or Date32, also when wrapped
+// in Nullable or LowCardinality.
+func isDateType(columnType string) bool {
+	for {
+		inner, wrapped := strings.CutPrefix(columnType, "Nullable(")
+		if !wrapped {
+			inner, wrapped = strings.CutPrefix(columnType, "LowCardinality(")
+		}
+		if !wrapped {
+			return columnType == "Date" || columnType == "Date32"
+		}
+		columnType = strings.TrimSuffix(inner, ")")
+	}
 }
 
 // filteredColumn returns the column filter compares, or "" when its bare name

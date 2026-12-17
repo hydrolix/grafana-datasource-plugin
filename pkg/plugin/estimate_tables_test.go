@@ -24,6 +24,10 @@ const readsWindow = "max_timestamp >= toDateTime(1000) AND min_timestamp <= toDa
 
 func tsKey(context.Context, http.Header, string, string) (string, error) { return "ts", nil }
 
+func noColumns(context.Context, http.Header, string, string) (tableColumns, error) {
+	return tableColumns{}, nil
+}
+
 func TestTableReads(t *testing.T) {
 	tests := []struct {
 		name string
@@ -189,7 +193,7 @@ func TestTableReads(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := tableReads(context.Background(), parseSelect(t, tt.sql), readsRange, nil, tsKey, noAliases)
+			got, err := tableReads(context.Background(), parseSelect(t, tt.sql), readsRange, nil, tsKey, noColumns)
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, got)
 		})
@@ -220,7 +224,7 @@ func TestTableReads_DateMacrosWidenByTwoDays(t *testing.T) {
 				"SELECT count() FROM t WHERE $__dateTimeFilter(ts, other)": dayWindow,
 				"SELECT count() FROM t WHERE $__dateTimeFilter(ts, ts)":    secondWindow,
 			} {
-				got, err := tableReads(context.Background(), parseSelect(t, sql), timeRange, nil, tsKey, noAliases)
+				got, err := tableReads(context.Background(), parseSelect(t, sql), timeRange, nil, tsKey, noColumns)
 				require.NoError(t, err)
 				assert.Equal(t, []tableRead{{table: "t", filter: want}}, got, sql)
 			}
@@ -272,14 +276,21 @@ func TestTableReads_SummaryTableKeyAlias(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			calls := 0
-			resolveAliases := func(context.Context, http.Header, string, string) (map[string]string, error) {
+			resolveColumns := func(context.Context, http.Header, string, string) (tableColumns, error) {
 				calls++
-				return map[string]string{
-					"reqTimeSec": "`toStartOfDay(reqTimeSec)`",
-					"hour":       "toStartOfHour(`toStartOfDay(reqTimeSec)`)",
+				return tableColumns{
+					types: map[string]string{
+						"toStartOfDay(reqTimeSec)": "DateTime",
+						"reqTimeSec":               "DateTime",
+						"hour":                     "DateTime",
+					},
+					aliases: map[string]string{
+						"reqTimeSec": "`toStartOfDay(reqTimeSec)`",
+						"hour":       "toStartOfHour(`toStartOfDay(reqTimeSec)`)",
+					},
 				}, nil
 			}
-			got, err := tableReads(context.Background(), parseSelect(t, tt.sql), readsRange, nil, summaryKey, resolveAliases)
+			got, err := tableReads(context.Background(), parseSelect(t, tt.sql), readsRange, nil, summaryKey, resolveColumns)
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, got)
 			assert.Equal(t, tt.wantCalls, calls)
@@ -287,12 +298,60 @@ func TestTableReads_SummaryTableKeyAlias(t *testing.T) {
 	}
 }
 
+func TestTableReads_IdentityAliasType(t *testing.T) {
+	keyAliasOfType := func(aliasType string) columnResolver {
+		return func(context.Context, http.Header, string, string) (tableColumns, error) {
+			return tableColumns{
+				types:   map[string]string{"ts": "DateTime", "alias": aliasType},
+				aliases: map[string]string{"alias": "ts"},
+			}, nil
+		}
+	}
+	dayWindow := catalogWindow(readsRange, true)
+	tests := []struct {
+		aliasType string
+		want      string
+	}{
+		{"DateTime", readsWindow},
+		{"Date", dayWindow},
+		{"Date32", dayWindow},
+		{"Nullable(Date)", dayWindow},
+		{"LowCardinality(Nullable(Date32))", dayWindow},
+		{"DateTime64(3)", ""},
+		{"Nullable(DateTime)", ""},
+		{"UInt32", ""},
+		{"", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.aliasType, func(t *testing.T) {
+			got, err := tableReads(context.Background(), parseSelect(t, "SELECT count() FROM t WHERE $__timeFilter(alias)"),
+				readsRange, nil, tsKey, keyAliasOfType(tt.aliasType))
+			require.NoError(t, err)
+			assert.Equal(t, []tableRead{{table: "t", filter: tt.want}}, got)
+		})
+	}
+}
+
+func TestTableReads_AliasOfUnknownKeyTypeIsNoBound(t *testing.T) {
+	resolveColumns := func(context.Context, http.Header, string, string) (tableColumns, error) {
+		return tableColumns{types: map[string]string{"alias": ""}, aliases: map[string]string{"alias": "ts"}}, nil
+	}
+
+	got, err := tableReads(context.Background(), parseSelect(t, "SELECT count() FROM t WHERE $__timeFilter(alias)"),
+		readsRange, nil, tsKey, resolveColumns)
+
+	require.NoError(t, err)
+	assert.Equal(t, []tableRead{{table: "t"}}, got)
+}
+
 func TestTableReads_AliasLookupErrorIsReturned(t *testing.T) {
 	denied := errors.New("denied")
-	resolveAliases := func(context.Context, http.Header, string, string) (map[string]string, error) { return nil, denied }
+	resolveColumns := func(context.Context, http.Header, string, string) (tableColumns, error) {
+		return tableColumns{}, denied
+	}
 
 	_, err := tableReads(context.Background(), parseSelect(t, "SELECT * FROM t WHERE $__timeFilter(day)"),
-		readsRange, nil, tsKey, resolveAliases)
+		readsRange, nil, tsKey, resolveColumns)
 
 	assert.ErrorIs(t, err, denied)
 }
@@ -323,7 +382,7 @@ func TestTableReads_Unestimable(t *testing.T) {
 		"WITH a AS (SELECT * FROM b), b AS (SELECT * FROM t) SELECT * FROM a",
 	} {
 		t.Run(sql, func(t *testing.T) {
-			_, err := tableReads(context.Background(), parseSelect(t, sql), readsRange, nil, tsKey, noAliases)
+			_, err := tableReads(context.Background(), parseSelect(t, sql), readsRange, nil, tsKey, noColumns)
 			assert.ErrorIs(t, err, errUnestimable)
 		})
 	}
@@ -362,7 +421,7 @@ func TestTableReads_PrimaryKey(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := tableReads(context.Background(), parseSelect(t, "SELECT * FROM t WHERE $__timeFilter(ts)"),
-				readsRange, nil, tt.pk, noAliases)
+				readsRange, nil, tt.pk, noColumns)
 			assert.ErrorIs(t, err, tt.wantErr)
 			if tt.wantErr == lookupFailed {
 				assert.NotErrorIs(t, err, errUnestimable)
@@ -373,16 +432,21 @@ func TestTableReads_PrimaryKey(t *testing.T) {
 
 func TestTableReads_LooksAliasesUpOncePerTable(t *testing.T) {
 	aliasCalls := map[string]int{}
-	resolveAliases := func(_ context.Context, _ http.Header, _ string, table string) (map[string]string, error) {
+	resolveColumns := func(_ context.Context, _ http.Header, _ string, table string) (tableColumns, error) {
 		aliasCalls[table]++
-		return map[string]string{"day": "ts"}, nil
+		return tableColumns{
+			types:   map[string]string{"ts": "DateTime", "day": "DateTime"},
+			aliases: map[string]string{"day": "ts"},
+		}, nil
 	}
 	sql := "SELECT * FROM t WHERE $__timeFilter(day) UNION ALL SELECT * FROM t WHERE $__timeFilter(day) " +
 		"UNION ALL SELECT * FROM u WHERE $__timeFilter(day)"
 
-	got, err := tableReads(context.Background(), parseSelect(t, sql), readsRange, nil, tsKey, resolveAliases)
+	got, err := tableReads(context.Background(), parseSelect(t, sql), readsRange, nil, tsKey, resolveColumns)
 
 	require.NoError(t, err)
-	assert.Len(t, got, 3)
+	assert.Equal(t, []tableRead{
+		{table: "t", filter: readsWindow}, {table: "t", filter: readsWindow}, {table: "u", filter: readsWindow},
+	}, got)
 	assert.Equal(t, map[string]int{"t": 1, "u": 1}, aliasCalls)
 }

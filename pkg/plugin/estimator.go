@@ -52,7 +52,7 @@ func (estimator *ScanEstimator) Estimate(ctx context.Context, query models.HdxQu
 	}
 
 	reads, err := tableReads(estimateCtx, selectQuery, estimator.interpolator.macroTimeRange(&query), query.Headers,
-		estimator.metadataProvider.GetPK, estimator.metadataProvider.QueryAliases)
+		estimator.metadataProvider.GetPK, estimator.metadataProvider.queryColumns)
 	if errors.Is(err, errUnestimable) {
 		return models.EstimateResult{Skipped: true}, nil
 	}
