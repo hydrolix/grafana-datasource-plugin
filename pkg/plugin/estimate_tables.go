@@ -136,7 +136,7 @@ func (visitor *nestedSelects) Enter(node parser.Expr) {
 		if node == visitor.root {
 			return
 		}
-		if visitor.depth == 0 && !slices.Contains(visitor.found, typed) {
+		if visitor.depth == 0 {
 			visitor.found = append(visitor.found, typed)
 		}
 		visitor.depth++
@@ -468,7 +468,7 @@ func appendConjuncts(conjuncts []parser.Expr, expr parser.Expr) []parser.Expr {
 	return append(conjuncts, expr)
 }
 
-// unwrapParens strips parentheses, which parse as a one-item ParamExprList.
+// unwrapParens strips parentheses (a one-item ParamExprList) and ColumnExpr wrappers.
 func unwrapParens(expr parser.Expr) parser.Expr {
 	for {
 		switch wrapped := expr.(type) {
