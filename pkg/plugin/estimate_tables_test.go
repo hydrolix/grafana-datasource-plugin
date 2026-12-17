@@ -91,6 +91,21 @@ func TestTableReads(t *testing.T) {
 			want: []tableRead{{table: "t"}},
 		},
 		{
+			name: "macro on an ORDER BY alias reusing the key name reads the whole table",
+			sql:  "SELECT v FROM db.t WHERE $__timeFilter(ts) ORDER BY toStartOfDay(ts) AS ts",
+			want: []tableRead{{database: "db", table: "t"}},
+		},
+		{
+			name: "macro on a window ORDER BY alias reusing the key name reads the whole table",
+			sql:  "SELECT v, row_number() OVER (ORDER BY toStartOfDay(ts) AS ts) FROM t WHERE $__timeFilter(ts)",
+			want: []tableRead{{table: "t"}},
+		},
+		{
+			name: "key aliased to itself in ORDER BY",
+			sql:  "SELECT v FROM t WHERE $__timeFilter(ts) ORDER BY ts AS ts",
+			want: []tableRead{{table: "t", filter: readsWindow}},
+		},
+		{
 			name: "argumentless macro under an alias of the key name reads the whole table",
 			sql:  "SELECT toStartOfDay(ts) AS ts FROM t WHERE $__timeFilter",
 			want: []tableRead{{table: "t"}},

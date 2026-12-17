@@ -19,9 +19,9 @@ Agreed 2026-12-16. Terms: `GLOSSARY.md`. Source decision: `docs/adr/0001-scan-es
    an argumentless `$__timeFilter` or `$__timeFilter_ms` counts. A bare name
    (or the argumentless form's key name) does not count when the statement
    aliases it to anything but that column (`toStartOfDay(ts) AS ts`, in a
-   SELECT list, a WITH or inline): ClickHouse reads the alias. The catalog
-   filter is the range the macro expands to (same rounding), widened to whole
-   seconds; date macros widen to whole days plus two on each side, since the
+   SELECT list, a WITH, an ORDER BY or inline): ClickHouse reads the alias.
+   The catalog filter is the range the macro expands to (same rounding),
+   widened to whole seconds; date macros widen to whole days plus two on each side, since the
    Date may be read in another timezone. Every other read is a whole-table
    read: hard-coded ranges, macros under `OR` or on other columns, bounds from
    CTE readers or outer queries.

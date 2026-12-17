@@ -313,6 +313,8 @@ func shadowedColumns(stmt *parser.SelectQuery) map[string]bool {
 			define(definition.Alias, definition.Expr)
 		case *parser.ColumnExpr:
 			define(definition.Alias, definition.Expr)
+		case *parser.OrderExpr:
+			define(definition.Alias, definition.Expr)
 		case *parser.AliasExpr:
 			switch definition.Expr.(type) {
 			case *parser.TableIdentifier, *parser.TableFunctionExpr, *parser.SubQuery, *parser.SelectQuery:
