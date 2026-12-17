@@ -40,20 +40,13 @@ func (call monotonicCall) equal(other monotonicCall) bool {
 	return call.function == other.function && slices.Equal(call.extraArgs, other.extraArgs)
 }
 
-// catalogKey holds the meanings an operand naming the key may have, each the
-// key or a monotonic call of it.
-type catalogKey struct {
-	meanings []monotonicCall
-}
-
 var errUnestimable = errors.New("query cannot be estimated")
 
 // catalogFilter returns the catalog WHERE for rows read by sq; "" means every
 // partition. readerBounds is false when the statement may not push its
 // readers' predicates down.
 func (g selectGraph) catalogFilter(sq *parser.SelectQuery, keys keyColumns, qualifiers []string, readerBounds bool) (string, error) {
-	scopes := g.keyScopes(keys)
-	scopes.readerBounds = readerBounds
+	scopes := g.keyScopes(keys, readerBounds)
 	terms, err := g.catalogTerms(sq, scopes, qualifiers, scopes.redefined(scopes.base, sq), map[*parser.SelectQuery]bool{})
 	if err != nil {
 		return "", err
@@ -65,7 +58,7 @@ func (g selectGraph) catalogFilter(sq *parser.SelectQuery, keys keyColumns, qual
 // readers do not bound it, and only columns qualified by one of qualifiers
 // name its key, since a bare column may belong to another table.
 func (g selectGraph) joinedCatalogFilter(sq *parser.SelectQuery, keys keyColumns, qualifiers []string) (string, error) {
-	qualified := g.keyScopes(keys).redefined(keys, sq)
+	qualified := g.keyScopes(keys, false).redefined(keys, sq)
 	terms, err := ownCatalogTerms(sq, keyReferences{qualified: qualified, qualifiers: qualifiers})
 	if err != nil {
 		return "", err
@@ -227,7 +220,7 @@ type aliasDefinition struct {
 	expr parser.Expr
 }
 
-func (g selectGraph) keyScopes(keys keyColumns) keyScopes {
+func (g selectGraph) keyScopes(keys keyColumns, readerBounds bool) keyScopes {
 	owners := map[*parser.Ident]*parser.SelectQuery{}
 	expressions := map[*parser.Ident]parser.Expr{}
 	// Outer SELECTs come first, so the innermost one ends up owning a definition.
@@ -255,7 +248,7 @@ func (g selectGraph) keyScopes(keys keyColumns) keyScopes {
 			return true
 		})
 	}
-	scopes := keyScopes{base: keys, hidden: keys.clone(), owned: map[*parser.SelectQuery][]aliasDefinition{}}
+	scopes := keyScopes{base: keys, hidden: keys.clone(), owned: map[*parser.SelectQuery][]aliasDefinition{}, readerBounds: readerBounds}
 	for name, owner := range owners {
 		scopes.hidden.forget(name.Name)
 		scopes.owned[owner] = append(scopes.owned[owner], aliasDefinition{name: name.Name, expr: expressions[name]})
@@ -364,7 +357,7 @@ func (keys keyColumns) hasName(name string) bool {
 
 // namesKey reports whether expr is a column reference to the key itself.
 func (keys keyColumns) namesKey(expr parser.Expr, qualifiers []string) bool {
-	name, ok := namedOperand(unwrapParens(expr), qualifiers, true)
+	name, _, ok := columnRef(unwrapParens(expr), qualifiers)
 	return ok && keys.isKeyName(name)
 }
 
@@ -378,15 +371,8 @@ type keyReferences struct {
 // ownCatalogTerms bounds the key from the top-level AND conjuncts of sq's
 // PREWHERE, then WHERE.
 func ownCatalogTerms(sq *parser.SelectQuery, references keyReferences) ([]string, error) {
-	var conjuncts []parser.Expr
-	if sq.Prewhere != nil {
-		conjuncts = appendConjuncts(conjuncts, sq.Prewhere.Expr)
-	}
-	if sq.Where != nil {
-		conjuncts = appendConjuncts(conjuncts, sq.Where.Expr)
-	}
 	var terms []string
-	for _, conjunct := range conjuncts {
+	for _, conjunct := range whereConjuncts(sq) {
 		conjunctTerms, err := keyBounds(conjunct, references)
 		if err != nil {
 			return nil, err
@@ -394,6 +380,18 @@ func ownCatalogTerms(sq *parser.SelectQuery, references keyReferences) ([]string
 		terms = append(terms, conjunctTerms...)
 	}
 	return terms, nil
+}
+
+// whereConjuncts returns the top-level AND conjuncts of sq's PREWHERE, then WHERE.
+func whereConjuncts(sq *parser.SelectQuery) []parser.Expr {
+	var conjuncts []parser.Expr
+	if sq.Prewhere != nil {
+		conjuncts = appendConjuncts(conjuncts, sq.Prewhere.Expr)
+	}
+	if sq.Where != nil {
+		conjuncts = appendConjuncts(conjuncts, sq.Where.Expr)
+	}
+	return conjuncts
 }
 
 func appendConjuncts(conjuncts []parser.Expr, expr parser.Expr) []parser.Expr {
@@ -468,7 +466,7 @@ func keyBounds(conjunct parser.Expr, references keyReferences) ([]string, error)
 }
 
 // comparisonBounds bounds `key operation value`.
-func comparisonBounds(key *catalogKey, operation parser.TokenKind, value parser.Expr) []string {
+func comparisonBounds(key []monotonicCall, operation parser.TokenKind, value parser.Expr) []string {
 	if !columnFree(value) {
 		return nil
 	}
@@ -482,20 +480,20 @@ func comparisonBounds(key *catalogKey, operation parser.TokenKind, value parser.
 	}
 }
 
-func lowerBound(key *catalogKey, value parser.Expr) string {
-	return key.bound("max_timestamp", ">=", value)
+func lowerBound(key []monotonicCall, value parser.Expr) string {
+	return bound(key, "max_timestamp", ">=", value)
 }
 
-func upperBound(key *catalogKey, value parser.Expr) string {
-	return key.bound("min_timestamp", "<=", value)
+func upperBound(key []monotonicCall, value parser.Expr) string {
+	return bound(key, "min_timestamp", "<=", value)
 }
 
 // bound compares each meaning of the key, over timestamp, with value; the
 // bound holds when any comparison does.
-func (key *catalogKey) bound(timestamp, operator string, value parser.Expr) string {
+func bound(meanings []monotonicCall, timestamp, operator string, value parser.Expr) string {
 	formatted := parser.Format(value)
-	comparisons := make([]string, 0, len(key.meanings))
-	for _, meaning := range key.meanings {
+	comparisons := make([]string, 0, len(meanings))
+	for _, meaning := range meanings {
 		comparisons = append(comparisons, "("+meaning.apply(timestamp)+" "+operator+" ("+formatted+"))")
 	}
 	if len(comparisons) == 1 {
@@ -504,30 +502,30 @@ func (key *catalogKey) bound(timestamp, operator string, value parser.Expr) stri
 	return "(" + strings.Join(comparisons, " OR ") + ")"
 }
 
-// operandTimestamp returns how the catalog spells an operand naming the key,
-// or nil for any other operand.
-func (references keyReferences) operandTimestamp(operand parser.Expr) (*catalogKey, error) {
-	switch reference := operand.(type) {
-	case *parser.Ident:
-		return references.bare.timestamp(reference.Name)
-	case *parser.Path:
-		if len(reference.Fields) == 2 && slices.Contains(references.qualifiers, reference.Fields[0].Name) {
-			return references.qualified.timestamp(reference.Fields[1].Name)
-		}
+// operandTimestamp returns the meanings an operand naming the key may have,
+// each the key or a monotonic call of it, or nil for any other operand.
+func (references keyReferences) operandTimestamp(operand parser.Expr) ([]monotonicCall, error) {
+	name, qualified, ok := columnRef(operand, references.qualifiers)
+	switch {
+	case !ok:
+		return nil, nil
+	case qualified:
+		return references.qualified.timestamp(name)
+	default:
+		return references.bare.timestamp(name)
 	}
-	return nil, nil
 }
 
-// timestamp returns how the catalog spells a column named name, or nil when
+// timestamp returns the meanings a column named name may have, or nil when
 // name is not the key.
-func (keys keyColumns) timestamp(name string) (*catalogKey, error) {
+func (keys keyColumns) timestamp(name string) ([]monotonicCall, error) {
 	if call, ok := keys.meaning(name); ok {
-		return &catalogKey{meanings: []monotonicCall{call}}, nil
+		return []monotonicCall{call}, nil
 	}
 	if meanings, ok := keys.ambiguous[name]; ok {
 		// Each meaning compares the value in its own type, so a bound holds
 		// for the rows read when it holds under either meaning.
-		return &catalogKey{meanings: meanings[:]}, nil
+		return meanings[:], nil
 	}
 	if slices.Contains(keys.opaque, name) {
 		return nil, fmt.Errorf("%w: `%s` is derived from the primary key", errUnestimable, name)
@@ -535,18 +533,18 @@ func (keys keyColumns) timestamp(name string) (*catalogKey, error) {
 	return nil, nil
 }
 
-// namedOperand returns the column an operand names: bare when bareNames, or
-// qualified by one of qualifiers.
-func namedOperand(operand parser.Expr, qualifiers []string, bareNames bool) (string, bool) {
+// columnRef returns the column an operand names, bare or qualified by one of
+// qualifiers.
+func columnRef(operand parser.Expr, qualifiers []string) (name string, qualified bool, ok bool) {
 	switch reference := operand.(type) {
 	case *parser.Ident:
-		return reference.Name, bareNames
+		return reference.Name, false, true
 	case *parser.Path:
 		if len(reference.Fields) == 2 && slices.Contains(qualifiers, reference.Fields[0].Name) {
-			return reference.Fields[1].Name, true
+			return reference.Fields[1].Name, true, true
 		}
 	}
-	return "", false
+	return "", false, false
 }
 
 // sourceQualifiers returns the names a qualified column may use for sq's only
@@ -643,14 +641,14 @@ func readColumns(expr parser.Expr) (columns []string, subquery bool) {
 func classifyAliases(column string, aliases map[string]string) keyColumns {
 	keys := keyColumns{column: column}
 	for name, expression := range aliases {
-		parsed, ok := parseExpression(expression)
-		if !ok {
-			continue
-		}
-		if target, ok := cte.IdentName(parsed); ok {
+		if target, ok := namedColumn(expression); ok {
 			if target == column {
 				keys.identity = append(keys.identity, name)
 			}
+			continue
+		}
+		parsed, ok := firstSelectItemExpr(expression)
+		if !ok {
 			continue
 		}
 		if call, ok := monotonicCallOf(parsed, []string{column}); ok {
@@ -667,18 +665,6 @@ func classifyAliases(column string, aliases map[string]string) keyColumns {
 	slices.Sort(keys.identity)
 	slices.Sort(keys.opaque)
 	return keys
-}
-
-func parseExpression(expression string) (parser.Expr, bool) {
-	stmts, err := parser.NewParser("SELECT " + expression).ParseStmts()
-	if err != nil || len(stmts) != 1 {
-		return nil, false
-	}
-	sel, ok := stmts[0].(*parser.SelectQuery)
-	if !ok || len(sel.SelectItems) != 1 {
-		return nil, false
-	}
-	return sel.SelectItems[0].Expr, true
 }
 
 // monotonicCallOf matches toStartOf*(key, …), toDate(key, …) and

@@ -445,14 +445,7 @@ func (g selectGraph) comparesOtherColumn(sq *parser.SelectQuery, source fromTabl
 // comparesOther reports whether a top-level PREWHERE or WHERE comparison of sq
 // has an operand naming a column other than column.
 func comparesOther(sq *parser.SelectQuery, qualifiers []string, bareNames bool, column string) bool {
-	var conjuncts []parser.Expr
-	if sq.Prewhere != nil {
-		conjuncts = appendConjuncts(conjuncts, sq.Prewhere.Expr)
-	}
-	if sq.Where != nil {
-		conjuncts = appendConjuncts(conjuncts, sq.Where.Expr)
-	}
-	for _, conjunct := range conjuncts {
+	for _, conjunct := range whereConjuncts(sq) {
 		var operands []parser.Expr
 		switch predicate := conjunct.(type) {
 		case *parser.BinaryOperation:
@@ -463,7 +456,7 @@ func comparesOther(sq *parser.SelectQuery, qualifiers []string, bareNames bool, 
 			operands = []parser.Expr{predicate.Expr}
 		}
 		for _, operand := range operands {
-			if name, ok := namedOperand(unwrapParens(operand), qualifiers, bareNames); ok && name != column {
+			if name, qualified, ok := columnRef(unwrapParens(operand), qualifiers); ok && (qualified || bareNames) && name != column {
 				return true
 			}
 		}

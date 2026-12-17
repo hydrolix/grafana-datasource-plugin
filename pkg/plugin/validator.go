@@ -367,18 +367,28 @@ func setBranches(sq *parser.SelectQuery) []*parser.SelectQuery {
 // that is the leading column, the one the sparse index mainly skips data on;
 // for an ALIAS expression, the column the alias stands for.
 func namedColumn(exprs string) (string, bool) {
-	if strings.TrimSpace(exprs) == "" {
+	expr, ok := firstSelectItemExpr(exprs)
+	if !ok {
 		return "", false
+	}
+	return cte.IdentName(expr)
+}
+
+// firstSelectItemExpr parses exprs as a SELECT list and returns its first
+// expression.
+func firstSelectItemExpr(exprs string) (parser.Expr, bool) {
+	if strings.TrimSpace(exprs) == "" {
+		return nil, false
 	}
 	stmts, err := parser.NewParser("SELECT " + exprs).ParseStmts()
 	if err != nil || len(stmts) != 1 {
-		return "", false
+		return nil, false
 	}
-	sel, ok := stmts[0].(*parser.SelectQuery)
-	if !ok || len(sel.SelectItems) == 0 {
-		return "", false
+	selectQuery, ok := stmts[0].(*parser.SelectQuery)
+	if !ok || len(selectQuery.SelectItems) == 0 {
+		return nil, false
 	}
-	return cte.IdentName(sel.SelectItems[0].Expr)
+	return selectQuery.SelectItems[0].Expr, true
 }
 
 // referencesColumn matches any of cols exactly (ClickHouse is case-sensitive),
