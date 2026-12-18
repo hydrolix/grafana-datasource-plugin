@@ -592,3 +592,36 @@ func TestEstimate_LogsWhySkippedWithoutSQL(t *testing.T) {
 		})
 	}
 }
+
+func TestCatalogSQL_QuotesIdentifiers(t *testing.T) {
+	tests := []struct {
+		name string
+		read tableRead
+		want string
+	}{
+		{"plain names", tableRead{database: "db", table: "t"}, "FROM `db`.`t#.catalog`"},
+		{"trailing backslash cannot end the quote", tableRead{database: `x\`, table: "a UNION ALL SELECT 1, 2, 3 FROM system.one -- "},
+			"FROM `x\\\\`.`a UNION ALL SELECT 1, 2, 3 FROM system.one -- #.catalog`"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			sql, err := catalogSQL(test.read)
+			require.NoError(t, err)
+			assert.True(t, strings.HasSuffix(sql, test.want), sql)
+		})
+	}
+	_, err := catalogSQL(tableRead{table: "we`ird"})
+	assert.Error(t, err, "a backtick cannot be quoted the same way for both parsers")
+}
+
+func TestEstimate_BackslashTerminatedDatabaseStaysQuoted(t *testing.T) {
+	reads, err := tableReads(context.Background(), parseSelect(t,
+		"SELECT count() FROM `x\\`.`a UNION ALL SELECT 1, 2, 3 FROM system.one -- ` WHERE $__timeFilter(ts)"),
+		backend.TimeRange{From: time.Unix(1000, 0), To: time.Unix(2000, 0)}, nil, tsKey, noColumns)
+	require.NoError(t, err)
+	require.Len(t, reads, 1)
+	sql, err := catalogSQL(reads[0])
+	require.NoError(t, err)
+	assert.Equal(t, "SELECT count() AS partitions, sum(rows) AS rows, sum(data_size) AS bytes FROM `x\\\\`.`a UNION ALL SELECT 1, 2, 3 FROM system.one -- #.catalog` "+
+		"WHERE max_timestamp >= toDateTime(1000) AND min_timestamp <= toDateTime(2000)", sql)
+}

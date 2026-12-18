@@ -110,8 +110,12 @@ func (estimator *ScanEstimator) Estimate(ctx context.Context, query models.HdxQu
 type catalogCounts struct{ partitions, rows, bytes uint64 }
 
 func (estimator *ScanEstimator) countCatalog(ctx context.Context, query models.HdxQuery, read tableRead) (catalogCounts, error) {
+	sql, err := catalogSQL(read)
+	if err != nil {
+		return catalogCounts{}, err
+	}
 	payload := map[string]any{
-		"rawSql":        catalogSQL(read),
+		"rawSql":        sql,
 		"format":        1,
 		"querySettings": query.QuerySettings,
 	}
@@ -122,16 +126,23 @@ func (estimator *ScanEstimator) countCatalog(ctx context.Context, query models.H
 	return readCatalogCounts(frame)
 }
 
-func catalogSQL(read tableRead) string {
-	from := "`" + read.table + "#.catalog`"
+func catalogSQL(read tableRead) (string, error) {
+	from, err := quoteIdentifier(read.table + "#.catalog")
+	if err != nil {
+		return "", err
+	}
 	if read.database != "" {
-		from = "`" + read.database + "`." + from
+		database, err := quoteIdentifier(read.database)
+		if err != nil {
+			return "", err
+		}
+		from = database + "." + from
 	}
 	sql := "SELECT count() AS partitions, sum(rows) AS rows, sum(data_size) AS bytes FROM " + from
 	if read.filter != "" {
 		sql += " WHERE " + read.filter
 	}
-	return sql
+	return sql, nil
 }
 
 // readCatalogCounts reads partitions, rows and bytes from the first row. The
