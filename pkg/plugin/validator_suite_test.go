@@ -91,7 +91,7 @@ func (s *ValidatorTestSuite) TestUnknownColumnIsAnError() {
 
 func (s *ValidatorTestSuite) TestUnfilteredPrimaryKeyWarns() {
 	assert.Equal(s.T(),
-		models.ValidationResult{Warning: "Primary key `ts` of `validate_t` not filtered in WHERE; add $__timeFilter() to limit the scan."},
+		models.ValidationResult{Warning: "Primary key `ts` of `validate_t` not filtered in WHERE; add $__timeFilter() to limit the scan.", UnfilteredPrimaryKey: true},
 		s.validate("SELECT count() FROM validate_t"))
 }
 
@@ -105,7 +105,7 @@ func (s *ValidatorTestSuite) TestKeylessTableIsNotWarned() {
 	assert.Equal(s.T(), models.ValidationResult{}, s.validate("SELECT count() FROM validate_keyless"))
 	assert.Equal(s.T(), models.ValidationResult{}, s.validate("SELECT count() FROM validate_keyless WHERE $__timeFilter(ts)"))
 	assert.Equal(s.T(),
-		models.ValidationResult{Warning: "Primary key `ts` of `validate_t` not filtered in WHERE; add $__timeFilter() to limit the scan."},
+		models.ValidationResult{Warning: "Primary key `ts` of `validate_t` not filtered in WHERE; add $__timeFilter() to limit the scan.", UnfilteredPrimaryKey: true},
 		s.validate("WITH k AS (SELECT ts FROM validate_keyless) SELECT count() FROM validate_t WHERE v > 0"))
 }
 
@@ -122,7 +122,7 @@ func (s *ValidatorTestSuite) TestKeylessTableArgumentlessMacroIsAnError() {
 func (s *ValidatorTestSuite) TestSummaryKeyFilteredThroughItsAliasIsValid() {
 	assert.Equal(s.T(), models.ValidationResult{}, s.validate("SELECT count() FROM validate_summary WHERE $__timeFilter(ts)"))
 	assert.Equal(s.T(),
-		models.ValidationResult{Warning: "Primary key `toStartOfDay(ts)` of `validate_summary` not filtered in WHERE; add $__timeFilter() to limit the scan."},
+		models.ValidationResult{Warning: "Primary key `toStartOfDay(ts)` of `validate_summary` not filtered in WHERE; add $__timeFilter() to limit the scan.", UnfilteredPrimaryKey: true},
 		s.validate("SELECT count() FROM validate_summary WHERE v > 0"))
 }
 

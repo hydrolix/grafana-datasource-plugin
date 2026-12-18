@@ -9,6 +9,7 @@ import React, {
 import { QueryEditorProps, SelectableValue } from "@grafana/data";
 import { DataSource } from "../datasource";
 import {
+  EstimateState,
   HdxDataSourceOptions,
   HdxQuery,
   InterpolationContext,
@@ -35,10 +36,11 @@ import {
 } from "../editor/timeRangeUtils";
 import { InterpolatedQuery } from "./InterpolatedQuery";
 import { toValidationState, ValidationBar } from "./ValidationBar";
+import { estimateKey, toEstimateState } from "./scanEstimate";
 import { useDebounce } from "react-use";
-import { v4 } from "uuid";
-import { logError } from "@grafana/runtime";
+import { useKeyedAnalysis } from "./useKeyedAnalysis";
 import {
+  ESTIMATE_QUERY_SOURCE,
   SHOW_INTERPOLATED_QUERY_ERRORS,
   VALIDATION_DEBOUNCE_MS,
 } from "../constants";
@@ -194,60 +196,71 @@ export function QueryEditor(props: Props) {
     props.query.querySettings ?? []
   )}`;
   const hasSql = !!props.query.rawSql?.trim();
+  const validated = useKeyedAnalysis({
+    key: validationKey,
+    enabled: hasSql,
+    debounceMs: VALIDATION_DEBOUNCE_MS,
+    run: (requestId) =>
+      props.datasource.validateQuery(
+        props.query,
+        interpolationContext,
+        requestId
+      ),
+    toState: toValidationState,
+    failureState: (error): ValidationState => ({
+      status: "warning",
+      message: `${labels.validation.unavailable}: ${error.message}`,
+    }),
+    refId: props.query.refId,
+    source: "query-validation",
+  });
   // A result stored for another key renders as "validating".
-  const [validation, setValidation] = useState<{
-    key: string;
-    state: ValidationState;
-  }>();
-  const latestValidationKey = useRef(validationKey);
-  useEffect(() => {
-    latestValidationKey.current = validationKey;
-  }, [validationKey]);
-  // A stable requestId lets backendSrv cancel superseded validations.
-  const validationRequestId = useRef(v4());
-  useDebounce(
-    async () => {
-      if (!hasSql) {
-        return;
-      }
-      const key = validationKey;
-      let state: ValidationState;
-      try {
-        const result = await props.datasource.validateQuery(
-          props.query,
-          interpolationContext,
-          validationRequestId.current
-        );
-        // Cancelled by a newer validation, which will report instead.
-        if (!result) {
-          return;
-        }
-        state = toValidationState(result);
-      } catch (e) {
-        const error = e instanceof Error ? e : new Error(String(e));
-        logError(error, {
-          refId: props.query.refId,
-          source: "query-validation",
-        });
-        state = {
-          status: "warning",
-          message: `${labels.validation.unavailable}: ${error.message}`,
-        };
-      }
-      // A late response must not replace a newer result.
-      if (key === latestValidationKey.current) {
-        setValidation({ key, state });
-      }
-    },
-    VALIDATION_DEBOUNCE_MS,
-    [validationKey]
-  );
   let validationState: ValidationState = { status: "idle" };
   if (hasSql) {
-    validationState =
-      validation?.key === validationKey
-        ? validation.state
-        : { status: "validating" };
+    validationState = validated ?? { status: "validating" };
+  }
+
+  // Estimates only a valid query or one warned of an unfiltered primary key,
+  // keyed by the minute-snapped range. props.range is the dashboard range; the
+  // panel's last request carries its relative-time and time-shift overrides.
+  const estimateRange = panelRequest?.range ?? props.range;
+  const estimateEnabled =
+    props.datasource.instanceSettings.jsonData.scanEstimate?.enabled === true;
+  const estimateReady =
+    estimateEnabled &&
+    (validated?.status === "valid" ||
+      (validated?.status === "warning" &&
+        validated.unfilteredPrimaryKey === true));
+  const estimated = useKeyedAnalysis({
+    key: estimateKey(validationKey, estimateRange),
+    enabled: estimateReady,
+    debounceMs: 0,
+    run: (requestId) =>
+      props.datasource.estimateQuery(
+        props.query,
+        {
+          ...interpolationContext,
+          range: estimateRange,
+          interval: estimateRange
+            ? deriveInterpolationInterval(
+                estimateRange,
+                panelRequest?.maxDataPoints
+              )
+            : "0ms",
+        },
+        requestId
+      ),
+    toState: toEstimateState,
+    failureState: (error): EstimateState => ({
+      status: "unavailable",
+      reason: error.message,
+    }),
+    refId: props.query.refId,
+    source: ESTIMATE_QUERY_SOURCE,
+  });
+  let estimateState: EstimateState = { status: "idle" };
+  if (estimateReady) {
+    estimateState = estimated ?? { status: "estimating" };
   }
 
   // In a Mixed panel props.queries includes other datasources' queries; keep
@@ -273,7 +286,7 @@ export function QueryEditor(props: Props) {
         {({ formatQuery }) => {
           return (
             <div>
-              <ValidationBar state={validationState} />
+              <ValidationBar state={validationState} estimate={estimateState} />
               <div
                 style={{
                   display: "flex",

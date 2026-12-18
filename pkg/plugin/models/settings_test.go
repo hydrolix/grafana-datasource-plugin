@@ -26,6 +26,7 @@ func TestPluginSettings(t *testing.T) {
 			DialTimeout:     "10",
 			QueryTimeout:    "20",
 			DefaultDatabase: "dbdb",
+			ScanEstimate:    DefaultScanEstimateSettings(),
 			Other:           nil,
 		}
 		jsonData, err := json.Marshal(settings)

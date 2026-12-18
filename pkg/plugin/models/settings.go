@@ -28,22 +28,23 @@ var (
 
 // PluginSettings structure represent data source configuration options
 type PluginSettings struct {
-	Host            string         `json:"host"`
-	UserName        string         `json:"username"`
-	Port            uint16         `json:"port"`
-	Protocol        string         `json:"protocol"`
-	Password        string         `json:"-"`
-	Token           string         `json:"-"`
-	CredentialsType string         `json:"credentialsType"`
-	Secure          bool           `json:"secure"`
-	Path            string         `json:"path,omitempty"`
-	SkipTlsVerify   bool           `json:"skipTlsVerify,omitempty"`
-	DialTimeout     string         `json:"dialTimeout,omitempty"`
-	QueryTimeout    string         `json:"queryTimeout,omitempty"`
-	DefaultDatabase string         `json:"defaultDatabase,omitempty"`
-	DefaultRound    string         `json:"defaultRound,omitempty"`
-	QuerySettings   []QuerySetting `json:"querySettings,omitempty"`
-	Other           map[string]any `json:"-"`
+	Host            string               `json:"host"`
+	UserName        string               `json:"username"`
+	Port            uint16               `json:"port"`
+	Protocol        string               `json:"protocol"`
+	Password        string               `json:"-"`
+	Token           string               `json:"-"`
+	CredentialsType string               `json:"credentialsType"`
+	Secure          bool                 `json:"secure"`
+	Path            string               `json:"path,omitempty"`
+	SkipTlsVerify   bool                 `json:"skipTlsVerify,omitempty"`
+	DialTimeout     string               `json:"dialTimeout,omitempty"`
+	QueryTimeout    string               `json:"queryTimeout,omitempty"`
+	DefaultDatabase string               `json:"defaultDatabase,omitempty"`
+	DefaultRound    string               `json:"defaultRound,omitempty"`
+	QuerySettings   []QuerySetting       `json:"querySettings,omitempty"`
+	ScanEstimate    ScanEstimateSettings `json:"-"`
+	Other           map[string]any       `json:"-"`
 }
 
 type QuerySetting struct {
@@ -187,6 +188,8 @@ func NewPluginSettings(_ context.Context, source backend.DataSourceInstanceSetti
 	if defaultRound, ok := jsonData["defaultRound"].(string); ok {
 		settings.DefaultRound = defaultRound
 	}
+
+	settings.ScanEstimate = parseScanEstimateSettings(jsonData["scanEstimate"])
 
 	settings.SetDefaults()
 

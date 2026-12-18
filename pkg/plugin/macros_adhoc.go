@@ -85,17 +85,16 @@ func escape(s string) string {
 // quoteIdentifier wraps s in backticks for safe use where ClickHouse expects
 // an identifier (a table/database name or a map subscript column). Unlike
 // escape (which handles single-quoted literals), identifiers are a distinct
-// grammar. The ClickHouse SQL parser's lexer does not unescape characters
-// inside backtick-quoted identifiers — it reads bytes until the first
-// backtick — so an embedded backtick cannot be represented unambiguously and
-// is rejected rather than emitted as something that could re-parse into
-// injected SQL. NUL is rejected for the same reason. Every other byte is
-// literal inside the backticks and needs no escaping.
+// grammar. The ClickHouse server reads backslash escapes inside backticks, so
+// a backslash is doubled: left alone, a trailing one would escape the closing
+// backtick and let the rest of the statement in. The plugin's own SQL parser
+// does not unescape there, so an embedded backtick cannot be represented the
+// same way to both and is rejected; so is NUL.
 func quoteIdentifier(s string) (string, error) {
 	if strings.IndexByte(s, '`') >= 0 || strings.IndexByte(s, 0) >= 0 {
 		return "", fmt.Errorf("invalid identifier %q", s)
 	}
-	return "`" + s + "`", nil
+	return "`" + strings.ReplaceAll(s, `\`, `\\`) + "`", nil
 }
 
 // AdHocFilterMacro implements the $__adHocFilter() macro. It accepts zero
