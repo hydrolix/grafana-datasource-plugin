@@ -27,6 +27,7 @@
     "dompurify": "^3.4.14",
     "lodash": "^4.17.23",
     "nwsapi": "2.2.24",
+    "parse5": "^8.1.1",
     "@braintree/sanitize-url": "7.0.2",
     "uuid": "^14.0.0",
     "fast-uri": "^3.1.2",
