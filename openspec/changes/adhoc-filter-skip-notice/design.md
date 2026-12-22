@@ -145,10 +145,28 @@ all apply issues no extra metadata query.
   The text names "added after the plugin last read the table's columns" as a
   cause. Proving signal: a Go test where the column is published after the map
   was filled reports the key until the map is re-read.
+- [A panel that names the ad hoc table in other words than `adHocTable` does
+  (`FROM logs` under a default database, against `db.logs`) holds a second map
+  of the same table, read at its own time. A column added or removed between
+  the two reads is left out by the macro and not reported until both maps have
+  been read again] → Accepted: that takes at most one map lifetime (one
+  minute), and until then the panel shows what it showed before this change.
+  D1 already names the cost of comparing the two names through quoting and
+  default-database rules. Proving signal: `MetadataProvider: keys cache miss`
+  debug lines for both spellings of the table in the Grafana server log.
 - [Extra DESCRIBE of the ad hoc table from panels that read other tables] →
-  Only when a filter was left out, per user, reused within the map's lifetime.
-  Proving signal: `MetadataProvider: keys cache miss` debug lines in the Grafana
-  server log.
+  Only when a filter was left out, per user; a successful read is reused within
+  the map's lifetime. Proving signal: `MetadataProvider: keys cache miss` debug
+  lines in the Grafana server log.
+- [A failed read of the ad hoc table is not kept. While that table cannot be
+  read, every query that leaves a filter out issues the DESCRIBE again and
+  waits for it before its own SQL runs] → Accepted: it takes an ad hoc table
+  that cannot be read and a filter left out at once, and then the filter
+  dropdowns cannot list its columns either. Simultaneous queries of one user
+  share one lookup, the macro's own lookup already behaves this way, and a
+  lookup that hangs ends at `keysFlightCeiling` (30 s). Proving signal: an
+  `ad hoc filter skip check: cannot read the ad hoc table's columns` debug line
+  for each such query in the Grafana server log.
 - [A key the user typed (not picked from the list) is reported] → Correct: the
   filter applies to nothing on the dashboard.
 - [Attaching notices adds code after sqlds' per-query panic recovery] → The
