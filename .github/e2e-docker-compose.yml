@@ -157,22 +157,17 @@ services:
       timeout: 30s
       retries: 5
       start_period: 30s
+    # Mounted in place, with the image's own entrypoint: since 26.12 the image
+    # has no shell, so an entrypoint that copies them in cannot start.
     volumes:
-      - ../testdata/containers:/testdata
+      - ../testdata/containers/tcconfig.xml:/etc/clickhouse-server/config.d/tcconfig.xml:ro
+      - ../testdata/containers/initdb.sql:/docker-entrypoint-initdb.d/initdb.sql:ro
     environment:
       - CLICKHOUSE_ALWAYS_RUN_INITDB_SCRIPTS=1
       - CLICKHOUSE_SKIP_USER_SETUP=0
       - CLICKHOUSE_USER=testuser
       - CLICKHOUSE_PASSWORD=testpass
       - CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1
-
-    entrypoint:
-      - /bin/bash
-      - -c
-      - |
-        cp /testdata/tcconfig.xml /etc/clickhouse-server/config.d/tcconfig.xml
-        cp /testdata/initdb.sql /docker-entrypoint-initdb.d/initdb.sql
-        exec /entrypoint.sh "$@"
     networks:
       - grafana
 

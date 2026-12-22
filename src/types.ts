@@ -14,6 +14,12 @@ export interface HdxQuery extends DataQuery {
   round: string;
   queryFormat?: string;
   filters?: AdHocVariableFilter[];
+  /**
+   * The dashboard's ad hoc table, added per request next to `filters` so the
+   * backend can tell a filter skipped by design from one that applies
+   * nowhere. Never saved with the dashboard.
+   */
+  adHocTable?: string;
   format?: number;
   querySettings: QuerySetting[];
   oauthPassThru?: boolean;
