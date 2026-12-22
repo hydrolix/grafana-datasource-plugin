@@ -18,6 +18,7 @@ import { fillSlots } from "../ast";
 import { AdHocFilterKeys, QuerySetting } from "../types";
 import {
   AD_HOC_KEY_QUERY,
+  AD_HOC_KEYS_TTL_MS,
   AD_HOC_PRELOAD_ROUND_INTERVAL,
   COLUMNS_SQL,
   FUNCTIONS_SQL,
@@ -143,29 +144,48 @@ export const getMetadataProvider = (ds: DataSource): MetadataProvider => {
   let schemas: SchemaDefinition[] | undefined;
   let tables: { [table: string]: TableDefinition[] } = {};
   let columns: { [table: string]: ColumnDefinition[] } = {};
-  let tableKeys: { [table: string]: AdHocFilterKeys[] } = {};
+  // Unlike the other lookups, key names expire: see AD_HOC_KEYS_TTL_MS. The
+  // entry holds the request, not its result, so callers that arrive while a
+  // DESCRIBE is in flight share it. Age is read from performance.now(), which
+  // a system clock change cannot move.
+  let tableKeys: {
+    [table: string]: { keys: Promise<AdHocFilterKeys[]>; requestedAt: number };
+  } = {};
   let primaryKeys: { [table: string]: string } = {};
   let functions:
     | Array<{ id: string; name: string; description: string }>
     | undefined;
   let tableKeysFn: (table: string) => Promise<AdHocFilterKeys[]>;
-  tableKeysFn = (table: string) =>
-    !tableKeys[table]
-      ? firstValueFrom(
-          queryRunner(fillSlots(AD_HOC_KEY_QUERY, { table })).pipe(
-            map((r) => {
-              try {
-                return getKeyMap(r);
-              } catch (e: any) {
-                throw new Error(
-                  `Cannot apply ad hoc filters: unable to resolve filterable columns for "${table}"`
-                );
-              }
-            }),
-            tap((k) => (tableKeys[table] = k))
-          )
-        )
-      : Promise.resolve(tableKeys[table]);
+  tableKeysFn = (table: string) => {
+    const requestedAt = performance.now();
+    const entry = tableKeys[table];
+    if (entry && requestedAt - entry.requestedAt < AD_HOC_KEYS_TTL_MS) {
+      return entry.keys;
+    }
+    const keys = firstValueFrom(
+      queryRunner(fillSlots(AD_HOC_KEY_QUERY, { table })).pipe(
+        map((r) => {
+          try {
+            return getKeyMap(r);
+          } catch (e: any) {
+            throw new Error(
+              `Cannot apply ad hoc filters: unable to resolve filterable columns for "${table}"`
+            );
+          }
+        })
+      )
+    );
+    const fresh = { keys, requestedAt };
+    tableKeys[table] = fresh;
+    // A failed read must not be served to the next caller. Only this read's
+    // own entry is dropped: a newer read may have replaced it meanwhile.
+    keys.catch(() => {
+      if (tableKeys[table] === fresh) {
+        delete tableKeys[table];
+      }
+    });
+    return keys;
+  };
 
   return {
     schemas: () =>
