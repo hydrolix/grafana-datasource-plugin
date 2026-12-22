@@ -413,6 +413,7 @@ export class DataSource extends DataSourceWithBackend<
     return {
       ...query,
       filters,
+      adHocTable: filters.length ? this.adHocFilterTableName() : undefined,
       rawSql: this.replace(rawQuery, scoped) || "",
     };
   }
@@ -630,8 +631,15 @@ export class DataSource extends DataSourceWithBackend<
     );
     let values: string[] = this.getValuesFromResponse(response);
     return [
+      // Not a truthiness check: numeric columns arrive as numbers, and 0 is a
+      // real value. Raw NULLs are dropped here; "" becomes SYNTHETIC_EMPTY.
+      // NaN is dropped: picking it renders `col = 'NaN'`, which never matches
+      // because NaN != NaN. Number.isNaN, not isNaN: isNaN coerces strings.
       ...values
-        .filter((v) => v)
+        .filter(
+          (v) =>
+            v !== null && v !== undefined && v !== "" && !Number.isNaN(v)
+        )
         .filter((v) => ![SYNTHETIC_EMPTY, SYNTHETIC_NULL].includes(v)),
 
       values.filter((v) => v === "").length ? SYNTHETIC_EMPTY : null,

@@ -21,19 +21,17 @@ const connectionCacheTTL = time.Hour
 // It centralises extension-point wiring (Interpolator, ConnectionCacheFactory,
 // MetadataProvider) and per-instance configuration in one constructor.
 //
-// The embedded *sqlds.SQLDatasource promotes every public method (QueryData,
-// CheckHealth, Dispose, GetDBFromQuery, the Interpolator field, …) so call
-// sites continue to use the upstream surface.
+// The embedded *sqlds.SQLDatasource promotes its public methods (Dispose,
+// GetDBFromQuery, the Interpolator field, …) so call sites continue to use the
+// upstream surface. QueryData and CheckHealth are the wrapper's own. QueryData
+// always calls the embedded method and adds notices to what it returns;
+// CheckHealth calls it only for a datasource that does not forward user
+// identity (see CheckHealth).
 //
 // Settings holds the parsed plugin settings (parsed once at construction).
 // MetadataProvider reads Settings.DefaultDatabase via DefaultDatabase(); a
 // nil Settings indicates parse failure (kept as a foreground error rather
 // than crashing instance construction).
-//
-// CheckHealth uses the bootstrap connection (cached under "<uid>-default"),
-// which means OAuth-only deployments report degraded health unless their
-// bootstrap credentials are valid. Per-user health is out of scope; addressing
-// it requires an upstream hook that does not exist today.
 type HdxSqlDatasource struct {
 	*sqlds.SQLDatasource
 	// Settings is the parsed plugin settings (nil on parse failure).
@@ -92,6 +90,18 @@ func NewHdxSqlDatasource(driver sqlds.Driver, settings backend.DataSourceInstanc
 	ds.Interpolator = interp.Interpolate
 	wrapper.Validator = NewQueryValidator(interp, md)
 	return wrapper
+}
+
+// QueryData runs the request through the embedded sqlds QueryData, which stays
+// the only query path, then adds a warning to each query that left out an ad
+// hoc filter applying nowhere (see skippedFilters). The recorder is per call: a
+// metadata query issued through QueryData while a panel query runs records into
+// its own, so neither call sees the other's notices.
+func (ds *HdxSqlDatasource) QueryData(ctx context.Context, req *backend.QueryDataRequest) (*backend.QueryDataResponse, error) {
+	skipped := newSkippedFilters()
+	resp, err := ds.SQLDatasource.QueryData(withSkippedFilters(ctx, skipped), req)
+	skipped.attachNotices(resp)
+	return resp, err
 }
 
 // CheckHealth answers Save & test.

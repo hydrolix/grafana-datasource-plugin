@@ -27,6 +27,7 @@ import {
   HdxSecureJsonData,
   Protocol,
   QuerySetting,
+  QuerySettingDefinition,
 } from "../types";
 import allLabels from "labels";
 import defaultConfigs, {
@@ -46,15 +47,31 @@ export interface Props
     HdxSecureJsonData
   > {}
 
-type QuerySettingDefinition =
-  (typeof allLabels.components.querySettings.values)[number];
-
 // A name that is itself an object cannot be a row's label, and the backend
 // rejects it like an entry that is not an object.
 const isQuerySetting = (entry: unknown): entry is QuerySetting =>
   typeof entry === "object" &&
   entry !== null &&
   !((entry as { setting?: unknown }).setting instanceof Object);
+
+// Whether an empty value is an error. A Record, so a new setting type has to
+// answer here as well as in settingInput.
+const VALUE_REQUIRED: Record<QuerySettingDefinition["type"], boolean> = {
+  number: true,
+  text: true,
+  duration: true,
+  boolean: false,
+  textarea: false,
+};
+
+// A Map, not an object: a stored name such as "constructor" must not
+// resolve to an Object.prototype member.
+const querySettingDefinitions = new Map<string, QuerySettingDefinition>(
+  allLabels.components.querySettings.values.map((definition) => [
+    definition.setting,
+    definition,
+  ])
+);
 
 export function ConfigEditor(props: Props) {
   const { onOptionsChange, options } = props;
@@ -96,16 +113,6 @@ export function ConfigEditor(props: Props) {
       value: CredentialsType.ForwardOAuthExchange,
     },
   ];
-  // A Map, not an object: a stored name such as "constructor" must not
-  // resolve to an Object.prototype member.
-  let querySettingDefinitions = useMemo(
-    () =>
-      new Map<string, QuerySettingDefinition>(
-        querySettings.values.map((v) => [v.setting, v])
-      ),
-    [querySettings]
-  );
-
   // jsonData comes from provisioning or the HTTP API as well as this editor,
   // so it can hold anything: a non-array, or entries that are not objects.
   // The backend rejects the data source for those and they cannot be shown
@@ -145,10 +152,10 @@ export function ConfigEditor(props: Props) {
       const option = querySettingDefinitions.get(querySettings.setting);
 
       const type = option?.type;
-      const min = option?.min;
+      const min = option?.type === "number" ? option.min : undefined;
       if (
         type &&
-        ["number", "text", "duration"].includes(type) &&
+        VALUE_REQUIRED[type] &&
         (querySettings.value === "" || querySettings.value === undefined)
       ) {
         errors[index] = "setting value is required";
@@ -176,7 +183,7 @@ export function ConfigEditor(props: Props) {
       }
     }
     return errors;
-  }, [storedSettings, querySettingDefinitions]);
+  }, [storedSettings]);
 
   const getDefaultPort = (protocol: Protocol, secure: boolean) =>
     secure
@@ -304,7 +311,7 @@ export function ConfigEditor(props: Props) {
       ...storedSettings,
       {
         setting,
-        value: getDefaultValue(definition?.default, definition?.type ?? ""),
+        value: getDefaultValue(definition?.default, definition?.type),
       },
     ]);
   };
@@ -406,51 +413,62 @@ export function ConfigEditor(props: Props) {
   };
   const settingInput = (key: string, value: string, index: number) => {
     const definition = querySettingDefinitions.get(key);
-    let type = definition?.type;
-    if (type === "boolean") {
-      return (
-        <Select
-          width={80}
-          options={[
-            { value: "yes", label: "Yes" },
-            { value: "no", label: "No" },
-          ]}
-          onChange={(v) =>
-            onQuerySettingsChange(index)(v.value === "yes" ? "1" : "0")
-          }
-          value={isBooleanSettingOn(value) ? "yes" : "no"}
-        ></Select>
-      );
-    } else if (type === "textarea") {
-      return (
-        <div style={{ width: "45.8em" }}>
-          <TextArea
-            name={key}
-            cols={40}
-            rows={2}
-            value={value ?? ""}
-            onChange={(e) => onQuerySettingsChange(index)(e.currentTarget.value)}
-            onBlur={onQuerySettingBlur(index)}
-            label={key}
-            aria-label={key}
-          />
-        </div>
-      );
-    } else {
-      return (
-        <Input
-          name={key}
-          width={80}
-          value={value ?? ""}
-          //type={querySettingDefinitions[key].type}
-          min={definition?.min}
-          onChange={(e) => onQuerySettingsChange(index)(e.currentTarget.value)}
-          onBlur={onQuerySettingBlur(index)}
-          label={key}
-          aria-label={key}
-        />
-      );
+    switch (definition?.type) {
+      case "boolean":
+        return (
+          <Select
+            width={80}
+            options={[
+              { value: "yes", label: "Yes" },
+              { value: "no", label: "No" },
+            ]}
+            onChange={(v) =>
+              onQuerySettingsChange(index)(v.value === "yes" ? "1" : "0")
+            }
+            value={isBooleanSettingOn(value) ? "yes" : "no"}
+          ></Select>
+        );
+      case "textarea":
+        return (
+          <div style={{ width: "45.8em" }}>
+            <TextArea
+              name={key}
+              cols={40}
+              rows={2}
+              value={value ?? ""}
+              onChange={(e) =>
+                onQuerySettingsChange(index)(e.currentTarget.value)
+              }
+              onBlur={onQuerySettingBlur(index)}
+              label={key}
+              aria-label={key}
+            />
+          </div>
+        );
+      case "number":
+      case "text":
+      case "duration":
+      // A saved setting this plugin version does not define.
+      case undefined:
+        break;
+      default:
+        // Compile-time only: a new setting type has to pick its input above.
+        // A type that gets past the union still renders the text input.
+        definition satisfies never;
     }
+    // No `min` attribute: it does nothing on a text input. settingErrors
+    // enforces a number setting's minimum.
+    return (
+      <Input
+        name={key}
+        width={80}
+        value={value ?? ""}
+        onChange={(e) => onQuerySettingsChange(index)(e.currentTarget.value)}
+        onBlur={onQuerySettingBlur(index)}
+        label={key}
+        aria-label={key}
+      />
+    );
   };
 
   return (

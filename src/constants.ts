@@ -26,6 +26,11 @@ export const AD_HOC_PRELOAD_LOOKBACK_SECONDS = 86400;
 export const AD_HOC_PRELOAD_ROUND_INTERVAL = "5m";
 export const AD_HOC_PRELOAD_ROUND_INTERVAL_SECONDS = 300;
 
+// How long a table's ad-hoc filter key names are reused before the next key
+// or value dropdown runs DESCRIBE again. The backend's column-type map
+// for `$__adHocFilter` expires on the same schedule (`adHocKeysTTL`).
+export const AD_HOC_KEYS_TTL_MS = 60_000;
+
 // The timerange guardrail follows the datasource's lookback, padded by one
 // round interval on each side so a `round`-snapped window still fits.
 const adHocGuardrailSeconds = (lookbackSeconds: number): number =>

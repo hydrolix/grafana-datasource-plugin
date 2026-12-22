@@ -17,6 +17,7 @@ import {
   splitTableName,
 } from "./datasource";
 import {
+  AD_HOC_KEYS_TTL_MS,
   AD_HOC_PRELOAD_LOOKBACK_SECONDS,
   AD_HOC_PRELOAD_ROUND_INTERVAL,
 } from "./constants";
@@ -107,6 +108,42 @@ describe("HdxDataSource", () => {
     expect(actual.rawSql).toEqual("foo templatedFoo");
   });
 
+  describe("adHocTable on the request", () => {
+    const query: HdxQuery = {
+      refId: "A",
+      rawSql: "SELECT 1 WHERE $__adHocFilter()",
+      round: "",
+      querySettings: [],
+    };
+    const filter = { key: "userAgent", operator: "=", value: "x" };
+
+    it("is the qualified ad hoc table when there are filters", () => {
+      const { datasource } = setupDataSourceMock({
+        variables: [adHocTableVariable],
+      });
+      const given = { ...query };
+      const actual = datasource.applyTemplateVariables(given, {}, [filter]);
+      expect(actual.adHocTable).toEqual("sample.table");
+      expect(given).toEqual(query);
+    });
+
+    it("is unset without filters", () => {
+      const { datasource } = setupDataSourceMock({
+        variables: [adHocTableVariable],
+      });
+      expect(
+        datasource.applyTemplateVariables(query, {}, []).adHocTable
+      ).toBeUndefined();
+    });
+
+    it("is unset when the table variable does not resolve", () => {
+      const { datasource } = setupDataSourceMock({ variables: [] });
+      expect(
+        datasource.applyTemplateVariables(query, {}, [filter]).adHocTable
+      ).toBeUndefined();
+    });
+  });
+
   describe("ad hoc filtering", () => {
     beforeEach(() => {
       jest.clearAllMocks();
@@ -164,6 +201,52 @@ describe("HdxDataSource", () => {
       let values = await datasource.getTagValues({ key: "key1", filters: [] });
 
       expect(values).toEqual([100, 200].map((k) => ({ text: k, value: k })));
+    });
+
+    it("should keep a numeric zero value", async () => {
+      getKeysMock.mockReturnValue(
+        Promise.resolve([
+          { text: "key1", value: "key1", type: "Nullable(UInt8)" },
+        ] as AdHocFilterKeys[])
+      );
+      queryMock.mockReturnValue(
+        of({
+          data: [
+            toDataFrame({
+              fields: [{ values: [1, 0] }],
+            }),
+          ],
+        })
+      );
+      let values = await datasource.getTagValues({ key: "key1", filters: [] });
+
+      expect(values).toEqual([
+        { text: 1, value: 1 },
+        { text: 0, value: 0 },
+        { text: "__null__", value: "__null__" },
+      ]);
+    });
+
+    it("should drop NaN but keep infinities", async () => {
+      getKeysMock.mockReturnValue(
+        Promise.resolve([
+          { text: "key1", value: "key1", type: "Float64" },
+        ] as AdHocFilterKeys[])
+      );
+      queryMock.mockReturnValue(
+        of({
+          data: [
+            toDataFrame({
+              fields: [{ values: [1, NaN, 0, Infinity, -Infinity] }],
+            }),
+          ],
+        })
+      );
+      let values = await datasource.getTagValues({ key: "key1", filters: [] });
+
+      expect(values).toEqual(
+        [1, 0, Infinity, -Infinity].map((v) => ({ text: v, value: v }))
+      );
     });
 
     it("should append synthetic null for a Nullable column type even without null rows", async () => {
@@ -682,6 +765,55 @@ describe("HdxDataSource", () => {
         );
       }
     );
+  });
+
+  // A naming profile publishes `userAgent` while the dashboard is open. The
+  // value dropdown checks the key against the key list, so the new name must
+  // pass that check once the list has expired, without a page reload.
+  describe("ad hoc values for a name published while the page is open", () => {
+    let queryMock: jest.Mock | undefined;
+    let now: jest.SpyInstance<number, []> | undefined;
+    afterEach(() => {
+      queryMock?.mockReturnValue(of({ data: [] }));
+      now?.mockRestore();
+    });
+
+    const describeResponse = (names: string[]) =>
+      of({
+        data: [
+          toDataFrame({
+            fields: [
+              { values: names },
+              { values: names.map(() => "String") },
+              { values: names.map(() => "") },
+              { values: names.map(() => "") },
+            ],
+          }),
+        ],
+      });
+
+    it("offers values for it once the key list's TTL has passed", async () => {
+      now = jest.spyOn(performance, "now").mockReturnValue(1_000);
+      const mock = setupDataSourceMock({ variables: [adHocTableVariable] });
+      queryMock = mock.queryMock;
+      jest
+        .spyOn(mock.datasource.metadataProvider, "primaryKey")
+        .mockResolvedValue("ts");
+      let names = ["UA"];
+      mock.queryMock.mockImplementation((request) =>
+        request.targets[0].rawSql.startsWith("DESCRIBE")
+          ? describeResponse(names)
+          : of({ data: [toDataFrame({ fields: [{ values: ["Mozilla"] }] })] })
+      );
+      const values = () =>
+        mock.datasource.getTagValues({ key: "userAgent", filters: [] });
+
+      expect(await values()).toEqual([]);
+
+      names = ["UA", "userAgent"];
+      now.mockReturnValue(1_000 + AD_HOC_KEYS_TTL_MS);
+      expect(await values()).toEqual([{ text: "Mozilla", value: "Mozilla" }]);
+    });
   });
 
   it("should process error", async () => {

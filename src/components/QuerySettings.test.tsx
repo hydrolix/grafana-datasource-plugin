@@ -14,13 +14,16 @@
  *       boolean  → <Select> with Yes/No options (not driven here — react-select
  *                  portals make jsdom interactions brittle; we only assert
  *                  presence by checking the row count).
+ *   - A saved setting labels.ts does not define (including names such as
+ *     "constructor" or "__proto__") renders as a text <Input>.
+ *   - A saved value is kept on mount, not replaced by its default.
  *
  * Mutation handlers (each call onSettingsChange):
  *   - Editing a number/textarea input fires onSettingsChange with the updated
  *     value, preserving the setting name and type.
  *   - Clicking the row's "delete setting" button fires onSettingsChange with
  *     the row removed.
- *   - Clicking "new setting" appends an empty-name row of type "string".
+ *   - Clicking "new setting" appends an empty-name row with no type.
  *
  * showAdd guard:
  *   - The "new setting" button is hidden while any row has an empty
@@ -118,7 +121,7 @@ describe("QuerySettings", () => {
 
     expect(onSettingsChange).toHaveBeenLastCalledWith([
       { setting: "hdx_query_max_rows", value: "100", type: "number" },
-      { setting: "", value: "", type: "string" },
+      { setting: "", value: "", type: undefined },
     ]);
     expect(screen.queryByLabelText("new setting")).not.toBeInTheDocument();
   });
@@ -144,6 +147,15 @@ describe("QuerySettings", () => {
       .filter((el) => (el as HTMLInputElement).disabled);
     expect(separators.length).toBeGreaterThan(0);
   });
+
+  it.each(["constructor", "toString", "__proto__"])(
+    "renders a saved setting named %s as a text input",
+    async (settingName) => {
+      setup([{ setting: settingName, value: "x" }]);
+      await expand();
+      expect(screen.getByLabelText(settingName)).toHaveValue("x");
+    }
+  );
 
   // Pre-fill behaviour (`defaultValueFor`) is unit-tested directly in
   // `src/queryCommentDefault.test.ts`. The end-to-end "pick from dropdown →
