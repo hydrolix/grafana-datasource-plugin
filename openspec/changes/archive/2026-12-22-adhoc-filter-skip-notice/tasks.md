@@ -65,4 +65,4 @@
 
 - [x] 6.1 README, "Ad hoc filters": describe the warning, when it appears, and that filters skipped by design on dashboards that read several tables stay silent.
 - [x] 6.2 Quality gates: `npm run typecheck`, `npm run lint`, `npm run test:ci` (non-zero count), `go vet ./...`, `golangci-lint run`, `go test -race ./...`, and a clean `npm run build`.
-- [ ] 6.3 Archive `connection-error-messages` before this change (#318 does; tick once it merges): both modify the `hdx-sqlds-wrapper` requirement, and this delta carries its `CheckHealth` text.
+- [x] 6.3 Archive `connection-error-messages` before this change (#318 does; tick once it merges): both modify the `hdx-sqlds-wrapper` requirement, and this delta carries its `CheckHealth` text.
