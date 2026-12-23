@@ -50,6 +50,13 @@ A key that any macro in the query applied SHALL NOT be reported. The report SHAL
 - **THEN** the query's response SHALL carry no notice
 - **AND** the query's frames and error SHALL be what they would be without the check
 
+#### Scenario: A slow ad hoc table lookup does not hold the panel
+
+- **GIVEN** a query whose macro leaves a filter out, and a lookup of the `adHocTable` columns that does not answer
+- **WHEN** `QueryData` runs the query
+- **THEN** the macro SHALL stop waiting after `adHocCheckTimeout` (3 seconds) and the query SHALL run
+- **AND** the query's response SHALL carry no notice
+
 #### Scenario: Filters that all apply cost no lookup
 
 - **GIVEN** a query whose every filter key is a column of the macro's table

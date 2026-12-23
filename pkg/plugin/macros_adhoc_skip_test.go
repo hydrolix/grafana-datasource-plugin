@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
 	"github.com/hydrolix/clickhouse-sql-parser/parser"
@@ -156,6 +158,42 @@ func TestAFailedAdHocTableLookupRecordsNothing(t *testing.T) {
 	assert.Equal(t, "1=1", got, "the SQL and the absence of an error are unchanged")
 	keys, _ := rec.report("A")
 	assert.Empty(t, keys)
+}
+
+// hangingTable is a schemaFake whose DESCRIBE of one table answers only when
+// its context ends.
+type hangingTable struct {
+	*schemaFake
+	table string
+}
+
+func (h *hangingTable) QueryData(ctx context.Context, req *backend.QueryDataRequest) (*backend.QueryDataResponse, error) {
+	if strings.Contains(strings.ReplaceAll(string(req.Queries[0].JSON), "`", ""), h.table) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return h.schemaFake.QueryData(ctx, req)
+}
+
+func TestAHangingAdHocTableLookupHoldsThePanelBriefly(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fake := newSchemaFake(map[string][]string{"db.other": {"status"}})
+		provider := NewMetadataProvider(&hangingTable{schemaFake: fake, table: "db.logs"})
+		synctest.Wait() // both sweep goroutines are running, so Stop reaches them
+		defer provider.pkCache.Stop()
+		defer provider.keyCache.Stop()
+		rec := newSkippedFilters()
+
+		start := time.Now()
+		got := filterOn(t, provider, rec, nil, "db.other", "db.logs", "userAgent")
+
+		assert.Equal(t, "1=1", got, "the panel's query still runs")
+		assert.Equal(t, adHocCheckTimeout, time.Since(start))
+		keys, _ := rec.report("A")
+		assert.Empty(t, keys, "a check that timed out reports nothing")
+
+		time.Sleep(keysFlightCeiling) // let the detached lookup end
+	})
 }
 
 func TestFiltersThatAllApplyCostNoLookup(t *testing.T) {

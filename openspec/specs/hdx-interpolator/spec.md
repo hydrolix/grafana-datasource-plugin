@@ -128,7 +128,13 @@ The plugin SHALL define `cte.MacroPositions(input string) ([]parser.Pos, error)`
 
 ### Requirement: `Round` time-range adjustment runs before macro dispatch
 
-The interpolator SHALL determine the effective round as the query's `Round` when it is non-empty, and otherwise as the data source's `defaultRound` (`jsonData.defaultRound`). When the effective round is a non-zero duration string, the interpolator SHALL round `query.TimeRange.From` and `query.TimeRange.To` to multiples of that duration before any macro dispatches. A query `Round` of `"0"` SHALL disable rounding even when a data source default is set. A non-empty query `Round` SHALL be used as sent: when it is not a duration of one second or more, the range SHALL be left unrounded and the data source default SHALL NOT apply. A data source `defaultRound` that is not a duration of one second or more SHALL be treated as unset.
+The interpolator SHALL determine the effective round as the query's `Round` when it is non-empty, and otherwise as the data source's `defaultRound` (`jsonData.defaultRound`). When the effective round is a non-zero duration string, the interpolator SHALL round `query.TimeRange.From` and `query.TimeRange.To` to multiples of that duration before any macro dispatches. A query `Round` of `"0"` SHALL disable rounding even when a data source default is set. A non-empty query `Round` SHALL be used as sent: when it is not a duration of one second or more, the range SHALL be left unrounded and the data source default SHALL NOT apply. A data source `defaultRound` that is not a duration of one second or more SHALL be treated as unset. When rounding would leave the rounded `From` not before the rounded `To`, the range SHALL be left unrounded, whichever round applies.
+
+#### Scenario: A range that would round to one instant is left alone
+
+- **GIVEN** an effective round of `1h`, from the query or the data source default, and a range of 12:01 to 12:06 UTC
+- **WHEN** a macro that reads `query.TimeRange` runs
+- **THEN** the macro SHALL observe 12:01 to 12:06 UTC
 
 #### Scenario: Round applied before macro reads TimeRange
 

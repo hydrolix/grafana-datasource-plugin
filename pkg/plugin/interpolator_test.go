@@ -58,6 +58,43 @@ func TestRoundTimeRange(t *testing.T) {
 		assert.Equal(t, t0.Round(time.Minute), got.From)
 		assert.Equal(t, tr.To.Round(time.Minute), got.To)
 	})
+
+	t.Run("a range that would round to one instant returns unchanged", func(t *testing.T) {
+		short := backend.TimeRange{From: t0.Add(time.Minute), To: t0.Add(6 * time.Minute)}
+		assert.Equal(t, short, roundTimeRange(short, "1h"))
+	})
+
+	t.Run("a range shorter than the interval still rounds when its ends differ", func(t *testing.T) {
+		from := time.Date(2026, 6, 13, 12, 28, 0, 0, time.UTC)
+		got := roundTimeRange(backend.TimeRange{From: from, To: from.Add(5 * time.Minute)}, "1h")
+		assert.Equal(t, time.Date(2026, 6, 13, 12, 0, 0, 0, time.UTC), got.From)
+		assert.Equal(t, time.Date(2026, 6, 13, 13, 0, 0, 0, time.UTC), got.To)
+	})
+}
+
+func TestInterpolate_ShortRangeIsNotCollapsed(t *testing.T) {
+	macros := map[string]MacroFunc{
+		"range": func(_ context.Context, q *models.HdxQuery, _ []string, _ parser.Pos, _ *MetadataProvider) (string, error) {
+			return q.TimeRange.From.Format(time.RFC3339) + "/" + q.TimeRange.To.Format(time.RFC3339), nil
+		},
+	}
+	from := time.Date(2026, 6, 13, 12, 1, 0, 0, time.UTC)
+	for name, rounds := range map[string]struct{ defaultRound, queryRound string }{
+		"data source default": {"1h", ""},
+		"query round":         {"", "1h"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			i := NewHdxInterpolator(NewMetadataProvider(nopMetadataDS{}), macros)
+			i.defaultRound = rounds.defaultRound
+			out, err := i.interpolate(context.Background(), &models.HdxQuery{
+				RawSQL:    "SELECT $__range()",
+				Round:     rounds.queryRound,
+				TimeRange: backend.TimeRange{From: from, To: from.Add(5 * time.Minute)},
+			})
+			assert.NoError(t, err)
+			assert.Equal(t, "SELECT 2026-06-13T12:01:00Z/2026-06-13T12:06:00Z", out)
+		})
+	}
 }
 
 func TestInterpolate_NoMacros_PassesThrough(t *testing.T) {

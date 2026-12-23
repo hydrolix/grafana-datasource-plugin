@@ -139,7 +139,40 @@ func TestAFailedKeyReReadFailsTheMacro(t *testing.T) {
 	failing.Store(false)
 	_, err = p.GetKeys(context.Background(), nil, "hydro.logs")
 	require.NoError(t, err)
-	assert.Equal(t, 3, ds.callCount, "the failure was not stored, so the next call reads again")
+	assert.Equal(t, 4, ds.callCount, "one read, a failed one tried twice, and a new read: the failure was not stored")
+}
+
+func TestOneFailedDescribeDoesNotFailThePanels(t *testing.T) {
+	var calls atomic.Int32
+	started, gate := make(chan struct{}), make(chan struct{})
+	p := NewMetadataProvider(&fakeMetadataDS{
+		queryDataFn: func(_ context.Context, req *backend.QueryDataRequest) (*backend.QueryDataResponse, error) {
+			if calls.Add(1) == 1 {
+				close(started)
+				<-gate
+				return nil, errors.New("connection reset")
+			}
+			return respondWith(frameOf([]string{"UA"}, []string{"String"}), req.Queries[0].RefID), nil
+		},
+	})
+
+	const callers = 5
+	errs := make([]error, callers)
+	results := make([]map[string]string, callers)
+	var wg sync.WaitGroup
+	for i := range callers {
+		wg.Go(func() { results[i], errs[i] = p.GetKeys(context.Background(), nil, "hydro.logs") })
+	}
+	<-started
+	time.Sleep(50 * time.Millisecond) // let every caller join
+	close(gate)
+	wg.Wait()
+
+	for i := range callers {
+		require.NoError(t, errs[i])
+		assert.Equal(t, map[string]string{"UA": "String"}, results[i])
+	}
+	assert.Equal(t, int32(2), calls.Load(), "the panels share the failed read and its one retry")
 }
 
 func TestEachUsersKeyMapExpiresOnItsOwnSchedule(t *testing.T) {
