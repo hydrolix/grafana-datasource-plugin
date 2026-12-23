@@ -1,7 +1,7 @@
 services:
   grafana:
     container_name: grafana
-    image: grafana/grafana-enterprise:${GRAFANA_VERSION}
+    image: grafana/grafana:${GRAFANA_VERSION}
     ports:
       - 3000:3000
     volumes:

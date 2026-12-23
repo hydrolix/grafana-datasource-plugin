@@ -11,7 +11,7 @@ root-relative and webpack resolves its config relative to CWD.
 
 ## Default procedure
 
-Preconditions: Node ≥22 (`package.json` engines); run `npm ci` first if
+Preconditions: Node ≥24.5 (`package.json` engines); run `npm ci` first if
 `package-lock.json` changed since your last install.
 
 ```sh
@@ -111,7 +111,7 @@ npm run dev           # webpack -w, development mode, rebuilds on save
   `@grafana/runtime`, `@grafana/ui`, `module`, `react`, `rxjs`. Drop the
   override once the minimum supported Grafana is ≥ 12.3.
 - `npm run dev` is the right default while iterating: leave it running in a side terminal; saved `.tsx`/`.ts` edits hit `dist/` in ~1–2 s and Grafana picks them up on the next page reload (no container restart).
-- Node ≥22 is required (`package.json` engines). Check with `node -v` if a build blows up unexpectedly.
+- Node ≥24.5 is required (`package.json` engines). Check with `node -v` if a build blows up unexpectedly.
 - Install/refresh deps with `npm ci` (not `npm install`) when `package-lock.json` changes — keeps the host's lockfile in lockstep with the playwright image.
 
 ## Backend (Go via mage)

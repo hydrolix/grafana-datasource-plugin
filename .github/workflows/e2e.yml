@@ -13,7 +13,7 @@ jobs:
       # Grafana version is an independent compatibility signal.
       fail-fast: false
       matrix:
-        grafana_name: ["grafana-enterprise"]
+        grafana_name: ["grafana"]
         grafana_version: ["11.6.16", "12.4.10", "13.0.8", "13.1.5", "13.2.1", "nightly"]
     # The nightly image tracks Grafana main, so a failure there is an early
     # warning about an unreleased Grafana, not a plugin regression — it must

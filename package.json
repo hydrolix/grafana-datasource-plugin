@@ -45,12 +45,12 @@
     "zod": "^4.6.6"
   },
   "devDependencies": {
-    "@grafana/eslint-config": "^9.0.0",
-    "@grafana/plugin-e2e": "^4.0.0",
+    "@grafana/eslint-config": "^10.0.2",
+    "@grafana/plugin-e2e": "^4.1.1",
     "@grafana/sign-plugin": "^4.0.0",
     "@grafana/tsconfig": "^2.2.0",
     "@playwright/test": "^1.65.0",
-    "@stylistic/eslint-plugin-ts": "^4.4.0",
+    "@stylistic/eslint-plugin": "^6.0.1",
     "@swc/core": "^1.16.22",
     "@swc/helpers": "^0.5.24",
     "@swc/jest": "^0.2.39",
@@ -65,17 +65,18 @@
     "@typescript-eslint/parser": "^8.38.0",
     "copy-webpack-plugin": "^14.0.0",
     "css-loader": "^7.1.4",
+    "diagnostics-webpack-plugin": "^1.0.1",
     "eslint": "^9.32.0",
     "eslint-config-prettier": "^10.1.0",
     "eslint-plugin-jsdoc": "^62.0.0",
     "eslint-plugin-react": "^7.37.5",
-    "eslint-plugin-react-hooks": "^7.0.0",
-    "eslint-webpack-plugin": "^5.0.0",
+    "eslint-plugin-react-hooks": "^7.1.0",
     "fork-ts-checker-webpack-plugin": "^9.2.0",
-    "glob": "^14.0.3",
     "identity-obj-proxy": "3.0.0",
     "imports-loader": "^5.0.0",
+    "intersection-observer": "^0.12.2",
     "jest": "^30.5.2",
+    "jest-canvas-mock": "^2.5.2",
     "jest-environment-jsdom": "^30.5.2",
     "jest-junit": "^17.0.0",
     "prettier": "^3.9.10",
@@ -95,7 +96,7 @@
     "webpack-virtual-modules": "^0.6.2"
   },
   "engines": {
-    "node": ">=24"
+    "node": ">=24.5"
   },
   "dependencies": {
     "@emotion/css": "11.10.6",
