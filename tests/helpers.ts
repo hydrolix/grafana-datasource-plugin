@@ -538,17 +538,56 @@ export const expandQueryOptions = async (
 /**
  * Sets the "Max data points" value in the panel editor.
  * Expands the Query options section and fills the input.
+ * The next-generation query editor (on by default in Grafana 13.4) names the
+ * input itself; older editors only put a label next to it.
  */
 export const setMaxDataPoints = async (
     page: PanelEditPage,
     value: number
 ): Promise<void> => {
     await expandQueryOptions(page);
-    await page.ctx.page
-        .locator(
-            'xpath=//label[contains(text(), "Max data points")]/../div[1]//input'
-        )
-        .fill(value.toString());
+    const input = page.ctx.page.getByRole("spinbutton", {
+        name: "Max data points",
+        exact: true,
+    });
+    const legacyInput = page.ctx.page.locator(
+        'xpath=//label[contains(text(), "Max data points")]/../div[1]//input'
+    );
+    await input.or(legacyInput).fill(value.toString());
+};
+
+/** The panel header's warning button in the UI Grafana 13.4 turns on by default. */
+const panelWarningStatus = (page: Page): Locator =>
+    page.getByTestId("data-testid Panel status warning");
+
+/**
+ * Expects a panel header to show a warning notice matching `text`.
+ * Up to Grafana 13.3 the notice is a button named after its text. With
+ * `grafana.newPanelQueryErrorsUI` (on by default in 13.4) the button is always
+ * named "Panel status", and the text is in a popover that opens on click.
+ */
+export const expectPanelNotice = async (
+    page: Page,
+    text: RegExp
+): Promise<void> => {
+    const named = page.getByRole("button", {name: text});
+    const status = panelWarningStatus(page);
+    await expect(named.or(status)).toBeVisible({timeout: 15_000});
+    if (await status.isVisible()) {
+        await status.click();
+        await expect(
+            page.getByTestId("toggletip-content").getByText(text)
+        ).toBeVisible();
+    }
+};
+
+/** Expects no panel header to show a warning notice matching `text`, in either UI. */
+export const expectNoPanelNotice = async (
+    page: Page,
+    text: RegExp
+): Promise<void> => {
+    await expect(page.getByRole("button", {name: text})).toHaveCount(0);
+    await expect(panelWarningStatus(page)).toHaveCount(0);
 };
 
 /**
