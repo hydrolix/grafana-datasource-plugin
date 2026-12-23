@@ -5,13 +5,15 @@
  * `webpack.config.ts` un-externalizes both runtimes so the plugin still loads
  * on Grafana <= 12.2, which does not publish them in its SystemJS
  * shared-dependency map. Without this shim webpack bundles the copy from local
- * `node_modules` — React 18.3.1 — whose implementation dereferences
- * `React.__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED.ReactCurrentOwner`
- * at module scope. React 19 removed that object, so on Grafana >= 13.2
- * (React-19-only; 13.0/13.1 still default to React 18) evaluating
- * `dist/module.js` throws
- * `TypeError: Cannot read properties of undefined (reading 'ReactCurrentOwner')`
- * and Grafana renders "Could not load plugin" instead of the datasource.
+ * `node_modules`, which works only on the React major it came from, while
+ * Grafana supplies React 18 up to 13.1 and React 19 from 13.2:
+ *
+ * - React 19's runtime (installed now) creates `react.transitional.element`
+ *   objects, which React 18 does not accept as elements.
+ * - React 18's runtime reads
+ *   `React.__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED.ReactCurrentOwner`
+ *   at module scope. React 19 removed that object, so `dist/module.js` threw on
+ *   load and Grafana rendered "Could not load plugin".
  *
  * Building the runtime on `React.createElement` instead uses only public API,
  * so one bundle works on React 16 through 19 and `grafanaDependency` can stay
