@@ -25,12 +25,11 @@ const JSX_RUNTIME_EXTERNALS = ['react/jsx-runtime', 'react/jsx-dev-runtime'];
 /**
  * ...but bundle *our* runtime, not React's.
  *
- * Resolving these requests to `node_modules/react` pulls in React 18.3.1's
- * implementation, which reads
- * `React.__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED.ReactCurrentOwner`
- * at module scope. React 19 removed that object, so the bundle throws on load
- * under Grafana >= 13.2 (React-19-only) and the plugin never renders. The shim
- * uses only `React.createElement`, so a single bundle works on React 16-19.
+ * Resolving these requests to `node_modules/react` pulls in an implementation
+ * tied to that React major: React 19's creates elements that React 18
+ * (Grafana <= 13.1) rejects, and React 18's throws on load under React 19
+ * (Grafana >= 13.2). The shim uses only `React.createElement`, so a single
+ * bundle works on React 16-19.
  * See `src/compat/jsxRuntime.ts`.
  */
 const JSX_RUNTIME_SHIM = path.resolve(__dirname, 'src', 'compat', 'jsxRuntime.ts');
