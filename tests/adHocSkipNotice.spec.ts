@@ -1,7 +1,13 @@
 import { test, expect } from '@grafana/plugin-e2e';
 import { Page } from '@playwright/test';
 // @ts-ignore
-import { captureRequestsAndResponses, closeWhatsNewDialog, ConfigPageSteps } from './helpers';
+import {
+  captureRequestsAndResponses,
+  closeWhatsNewDialog,
+  ConfigPageSteps,
+  expectNoPanelNotice,
+  expectPanelNotice,
+} from './helpers';
 import { DashboardBuilder } from './dashboardBuilder';
 
 /**
@@ -141,7 +147,7 @@ test('a filter on a column the ad hoc table lacks warns on the panel', async ({
   expect(notices[0]).toContain(LOGS);
   expect(notices[0]).not.toContain('"x"');
 
-  await expect(page.getByRole('button', { name: warningFor('ghost') })).toBeVisible({ timeout: 15_000 });
+  await expectPanelNotice(page, warningFor('ghost'));
 });
 
 test('a filter left out by design stays silent', async ({
@@ -169,7 +175,7 @@ test('a filter left out by design stays silent', async ({
   await expect.poll(() => latestPanel(requests, responses, OTHER)?.count, { timeout: 30_000 }).toBe(2);
   expect(latestPanel(requests, responses, LOGS)?.notices).toEqual([]);
   expect(latestPanel(requests, responses, OTHER)?.notices).toEqual([]);
-  await expect(page.getByRole('button', { name: /not applied/ })).toHaveCount(0);
+  await expectNoPanelNotice(page, /not applied/);
 });
 
 test('a name removed while the dashboard is open stops filtering and the panel says so', async ({
@@ -208,5 +214,5 @@ test('a name removed while the dashboard is open stops filtering and the panel s
       { timeout: BACKEND_KEYS_TTL_MS + 60_000, intervals: [5_000] }
     )
     .toBe(true);
-  await expect(page.getByRole('button', { name: warningFor('userAgent') })).toBeVisible({ timeout: 15_000 });
+  await expectPanelNotice(page, warningFor('userAgent'));
 });
