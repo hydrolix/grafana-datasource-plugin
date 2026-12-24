@@ -14,6 +14,9 @@ updates:
       # eslint-plugin-react only accepts eslint up to ^9.7. Lift once it supports ESLint 10.
       - dependency-name: 'eslint'
         versions: ['>=10.0.0']
+      # @grafana/runtime still pins @grafana/ui 13.x. Lift once it moves to 100+.
+      - dependency-name: '@grafana/ui'
+        versions: ['>=100.0.0']
     open-pull-requests-limit: 5
     commit-message:
       prefix: 'chore'
