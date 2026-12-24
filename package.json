@@ -106,7 +106,7 @@
     "@grafana/plugin-ui": "0.16.0",
     "@grafana/runtime": "13.2.4",
     "@grafana/schema": "13.2.4",
-    "@grafana/ui": "13.2.4",
+    "@grafana/ui": "100.0.0",
     "@react-hook/throttle": "^2.2.0",
     "lodash": "^4.17.23",
     "polished": "^4.3.1",
