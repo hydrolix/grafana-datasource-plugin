@@ -33,6 +33,7 @@ module.exports = {
       "memoize",
       "mimic-function",
       "@wojtekmaj",
+      "@marcbachmann/cel-js",
     ]),
   ],
 };
