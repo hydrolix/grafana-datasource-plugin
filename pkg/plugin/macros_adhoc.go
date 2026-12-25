@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
 	"github.com/grafana/grafana-plugin-sdk-go/backend/log"
@@ -193,10 +194,16 @@ func AdHocFilterMacro(ctx context.Context, query *models.HdxQuery, params []stri
 	return strings.Join(conditions, " AND "), nil
 }
 
+// adHocCheckTimeout bounds how long a panel waits for the ad hoc table's
+// columns. They only decide whether a skipped filter is reported, so a slow
+// lookup must not hold the panel's own query for keysFlightCeiling.
+const adHocCheckTimeout = 3 * time.Second
+
 // adHocTableColumns answers the column map of the dashboard's ad hoc table, or
 // nil when the query carries no usable one or its columns cannot be read; nil
 // reports nothing. When the macro filters that table itself, its map is the
-// one in hand. The lookup goes through GetKeys, so it is per user.
+// one in hand. The lookup goes through GetKeys, so it is per user, and one that
+// outlasts adHocCheckTimeout still fills the map for later queries.
 func adHocTableColumns(ctx context.Context, query *models.HdxQuery, cteName string, cteKeys map[string]string, mdProvider *MetadataProvider) map[string]string {
 	table := query.AdHocTable
 	switch {
@@ -205,6 +212,8 @@ func adHocTableColumns(ctx context.Context, query *models.HdxQuery, cteName stri
 	case table == cteName:
 		return cteKeys
 	}
+	ctx, cancel := context.WithTimeout(ctx, adHocCheckTimeout)
+	defer cancel()
 	columns, err := mdProvider.GetKeys(ctx, query.Headers, table)
 	if err != nil {
 		// A diagnostic must not fail the panel: report nothing for this query.

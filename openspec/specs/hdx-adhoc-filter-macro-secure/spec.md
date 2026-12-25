@@ -276,7 +276,7 @@ When a filter key matches the map-subscript form `column['subscript']`, `AdHocFi
 
 ### Requirement: `MetadataProvider` caches PK lookups for one hour and key lookups for one minute
 
-The plugin SHALL define `MetadataProvider` in `pkg/plugin/metadata.go` with two TTL-cached lookups: `(database, table) → primary_key` and `cte_name → {column_name: column_type}`. Both caches SHALL use `jellydator/ttlcache/v3`. The primary-key cache SHALL use a one-hour TTL. The column-type cache SHALL use a one-minute TTL (`adHocKeysTTL`) counted from the schema query that filled the entry, and a cache hit SHALL NOT extend an entry's expiry, so that a column name published on the table is applied by `$__adHocFilter` within a minute however often the map is read. Each column-type entry SHALL be keyed on the forwarded identity as well as the CTE, as the `metadata-cache-identity-scope` capability requires, so each user's entry fills and expires on its own schedule and no user is served another's map. Simultaneous misses for the same key SHALL share one schema query: a caller whose context is cancelled SHALL stop waiting without cancelling that query for the others, and a failed schema query SHALL be returned to every waiting caller and SHALL NOT be stored. Schema queries SHALL route through `metadataDS.QueryData(...)` so they participate in OAuth-keyed pooling (C4) and the TTL connection cache (C3).
+The plugin SHALL define `MetadataProvider` in `pkg/plugin/metadata.go` with two TTL-cached lookups: `(database, table) → primary_key` and `cte_name → {column_name: column_type}`. Both caches SHALL use `jellydator/ttlcache/v3`. The primary-key cache SHALL use a one-hour TTL. The column-type cache SHALL use a one-minute TTL (`adHocKeysTTL`) counted from the schema query that filled the entry, and a cache hit SHALL NOT extend an entry's expiry, so that a column name published on the table is applied by `$__adHocFilter` within a minute however often the map is read. Each column-type entry SHALL be keyed on the forwarded identity as well as the CTE, as the `metadata-cache-identity-scope` capability requires, so each user's entry fills and expires on its own schedule and no user is served another's map. Simultaneous misses for the same key SHALL share one schema query: a caller whose context is cancelled SHALL stop waiting without cancelling that query for the others, a column-type schema query that fails SHALL be tried once more within the same shared lookup, and a second failure SHALL be returned to every waiting caller and SHALL NOT be stored. Schema queries SHALL route through `metadataDS.QueryData(...)` so they participate in OAuth-keyed pooling (C4) and the TTL connection cache (C3).
 
 The primary-key lookup SHALL treat the empty string as a legitimate result. An empty result frame — the table is absent from `system.tables` — SHALL yield `ErrPrimaryKeyNotFound`. A result frame whose `primary_key` cell is the empty string — the table exists but declares no primary key — SHALL yield `("", nil)`, and `GetPK` SHALL store that result in `pkCache` exactly as it stores any non-empty key, so a keyless table is looked up once per TTL. `GetPK` SHALL NOT store anything when the lookup returns an error, so a transient failure is retried on the next call and can never be mistaken for a keyless table. Deciding whether `""` is usable as a column is the consumer's responsibility, not the lookup's.
 
@@ -362,9 +362,16 @@ The primary-key lookup SHALL treat the empty string as a legitimate result. An e
 - **THEN** that caller SHALL return its context's error
 - **AND** the other callers SHALL receive the query's result
 
+#### Scenario: One failed schema query does not fail the panels
+
+- **GIVEN** several simultaneous misses for `hydro.logs`, and a schema query that fails once and then succeeds
+- **WHEN** they call `GetKeys`
+- **THEN** every caller SHALL receive the column-type map
+- **AND** exactly two schema queries SHALL be issued
+
 #### Scenario: A failed re-read fails the macro instead of dropping filters
 
-- **GIVEN** an expired column-type map for `hydro.logs` and a schema query that fails
+- **GIVEN** an expired column-type map for `hydro.logs` and a schema query that fails twice
 - **WHEN** `$__adHocFilter` runs with a filter
 - **THEN** it SHALL return an error, not `1=1`
 - **AND** the next `GetKeys` SHALL issue a new schema query

@@ -252,7 +252,10 @@ func parseArgs(argString string) ([]string, int) {
 
 // roundTimeRange rounds a TimeRange's endpoints to the nearest multiple of
 // `interval`. Returns the original range unchanged if `interval` is
-// non-parseable or sub-second. Port of the fork's RoundTimeRange (interpolator.go:185).
+// non-parseable or sub-second, or if rounding would leave no time between the
+// endpoints: a range shorter than the interval can round to a single instant,
+// and a time filter over that matches next to nothing, with no error. Port of
+// the fork's RoundTimeRange (interpolator.go:185).
 func roundTimeRange(timeRange backend.TimeRange, interval string) backend.TimeRange {
 	dInterval, ok := parseRound(interval)
 	if !ok {
@@ -261,6 +264,10 @@ func roundTimeRange(timeRange backend.TimeRange, interval string) backend.TimeRa
 	}
 	to := timeRange.To.Round(dInterval)
 	from := timeRange.From.Round(dInterval)
+	if !from.Before(to) {
+		log.DefaultLogger.Debug("Time range not rounded, it would become empty", "original", timeRange, "interval", interval)
+		return timeRange
+	}
 	log.DefaultLogger.Debug("Time range rounded", "original", timeRange, "from", from, "to", to, "interval", interval)
 	return backend.TimeRange{To: to, From: from}
 }

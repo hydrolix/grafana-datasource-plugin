@@ -197,7 +197,7 @@ const keysFlightCeiling = 30 * time.Second
 // GetKeys returns the column-name → column-type map for the given CTE or
 // table reference. Cache miss issues a DESCRIBE; subsequent calls within
 // the TTL hit the cache. Simultaneous misses for the same user and CTE share
-// one DESCRIBE.
+// one DESCRIBE, and its one retry if it fails.
 func (p *MetadataProvider) GetKeys(ctx context.Context, headers http.Header, cte string) (map[string]string, error) {
 	cacheKey := scopedKey(cacheScope(ctx, headers), cte)
 
@@ -242,6 +242,14 @@ func (p *MetadataProvider) GetKeys(ctx context.Context, headers http.Header, cte
 		flightCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keysFlightCeiling)
 		defer cancel()
 		keys, err := p.describeKeys(flightCtx, headers, sql)
+		if err != nil && flightCtx.Err() == nil {
+			// The map is read again every adHocKeysTTL, and a failed read fails
+			// every filtered panel waiting here, so one brief failure gets a
+			// second try. The expired map is not an alternative: it can lack a
+			// column the table has since gained.
+			log.DefaultLogger.Warn("MetadataProvider: key lookup failed, trying once more", "cte", cte, "error", err)
+			keys, err = p.describeKeys(flightCtx, headers, sql)
+		}
 		if err != nil {
 			return nil, err
 		}
