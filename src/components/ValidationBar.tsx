@@ -1,7 +1,14 @@
-import { Icon, Spinner, useTheme2 } from "@grafana/ui";
+import { Icon, Spinner, Tooltip, useTheme2 } from "@grafana/ui";
 import React, { useMemo } from "react";
 import { css } from "@emotion/css";
-import { ValidationResult, ValidationState } from "../types";
+import {
+  CostTier,
+  EstimateState,
+  ValidationResult,
+  ValidationState,
+} from "../types";
+import { estimateText } from "./scanEstimate";
+import allLabels from "../labels";
 
 export function toValidationState(result: ValidationResult): ValidationState {
   if (result.skipped) {
@@ -11,16 +18,21 @@ export function toValidationState(result: ValidationResult): ValidationState {
     return { status: "error", message: result.error };
   }
   if (result.warning) {
-    return { status: "warning", message: result.warning };
+    return {
+      status: "warning",
+      message: result.warning,
+      ...(result.unfilteredPrimaryKey && { unfilteredPrimaryKey: true }),
+    };
   }
   return { status: "valid" };
 }
 
 interface Props {
   state: ValidationState;
+  estimate?: EstimateState;
 }
 
-export function ValidationBar({ state }: Props) {
+export function ValidationBar({ state, estimate }: Props) {
   const theme = useTheme2();
   const styles = useMemo(() => {
     return {
@@ -53,6 +65,15 @@ export function ValidationBar({ state }: Props) {
       info: css`
         color: ${theme.colors.text.secondary};
       `,
+      cheap: css`
+        color: ${theme.colors.success.text};
+      `,
+      risky: css`
+        color: ${theme.colors.warning.text};
+      `,
+      expensive: css`
+        color: ${theme.colors.error.text};
+      `,
     };
   }, [theme]);
 
@@ -78,6 +99,52 @@ export function ValidationBar({ state }: Props) {
           <Icon name="exclamation-triangle" /> {state.message}
         </div>
       )}
+      {estimate && <ScanEstimate estimate={estimate} styles={styles} />}
     </div>
   );
+}
+
+interface ScanEstimateProps {
+  estimate: EstimateState;
+  styles: Record<"info" | CostTier, string>;
+}
+
+function ScanEstimate({ estimate, styles }: ScanEstimateProps) {
+  const labels = allLabels.scanEstimate;
+  const testId = "query-scan-estimate";
+  switch (estimate.status) {
+    case "estimating":
+      return (
+        <div className={styles.info} data-testid={testId}>
+          {labels.estimating}
+        </div>
+      );
+    case "unavailable":
+      return (
+        <div data-testid={testId}>
+          <Tooltip content={estimate.reason}>
+            <span className={styles.info}>{labels.unavailable}</span>
+          </Tooltip>
+        </div>
+      );
+    case "ready": {
+      const { result } = estimate;
+      return (
+        <div data-testid={testId}>
+          <Tooltip content={labels.tooltip}>
+            <span className={result.tier ? styles[result.tier] : styles.info}>
+              {estimateText(result)}
+            </span>
+          </Tooltip>
+          {!!result.maxPartitions && (
+            <span className={styles.expensive}>
+              {` · ${labels.exceeds} ${result.maxPartitions}`}
+            </span>
+          )}
+        </div>
+      );
+    }
+    default:
+      return null;
+  }
 }

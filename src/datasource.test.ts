@@ -2177,6 +2177,88 @@ describe("HdxDataSource", () => {
     });
   });
 
+  describe("estimateQuery", () => {
+    const context = {
+      range: undefined,
+      interval: "30s",
+      filters: [{ key: "status", operator: "=", value: "ok" }],
+    };
+    const query = { refId: "A", rawSql: "SELECT 1", round: "1m" } as HdxQuery;
+
+    it("posts the estimate resource tagged with the estimate source", async () => {
+      const { datasource } = setupDataSourceMock({
+        customInstanceSettings: {
+          ...MockDataSourceInstanceSettings,
+          jsonData: {
+            ...MockDataSourceInstanceSettings.jsonData,
+            querySettings: [
+              {
+                setting: "hdx_query_admin_comment",
+                value: "src=${__hydrolix.app}",
+              },
+            ],
+          },
+        },
+      });
+      const postResource = jest
+        .spyOn(datasource, "postResource")
+        .mockResolvedValue({
+          error: false,
+          data: { rows: 1, partitions: 2, bytes: 3 },
+        });
+
+      await expect(
+        datasource.estimateQuery(query, context, "req-1")
+      ).resolves.toEqual({ rows: 1, partitions: 2, bytes: 3 });
+
+      expect(postResource).toHaveBeenCalledWith(
+        "estimate",
+        {
+          data: {
+            rawSql: "SELECT 1",
+            range: undefined,
+            interval: "30s",
+            filters: context.filters,
+            round: "1m",
+            querySettings: [
+              {
+                setting: "hdx_query_admin_comment",
+                value: "src=query-estimate",
+              },
+            ],
+          },
+        },
+        { requestId: "req-1", showErrorAlert: false }
+      );
+    });
+
+    it("resolves to undefined when the request is cancelled", async () => {
+      const { datasource } = setupDataSourceMock({});
+      jest.spyOn(datasource, "postResource").mockRejectedValue({
+        type: "cancelled",
+        cancelled: true,
+        data: null,
+        status: -1,
+        statusText: "Request was aborted",
+      });
+
+      await expect(
+        datasource.estimateQuery(query, context, "req-1")
+      ).resolves.toBeUndefined();
+    });
+
+    it("rejects when the resource reports an error", async () => {
+      const { datasource } = setupDataSourceMock({});
+      jest
+        .spyOn(datasource, "postResource")
+        .mockResolvedValue({ error: true, errorMessage: "bad interval" });
+
+      await expect(
+        datasource.estimateQuery(query, context, "req-1")
+      ).rejects.toThrow("bad interval");
+    });
+  });
+
   describe("assistant support surface", () => {
     it("getQueryDisplayText returns the raw SQL", () => {
       const { datasource } = setupDataSourceMock({});

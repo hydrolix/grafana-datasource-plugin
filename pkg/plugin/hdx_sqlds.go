@@ -45,6 +45,8 @@ type HdxSqlDatasource struct {
 	driver sqlds.Driver
 	// Validator shares the interpolator and metadata caches with queries.
 	Validator *QueryValidator
+	// Estimator backs the experimental /estimate resource.
+	Estimator *ScanEstimator
 }
 
 // NewHdxSqlDatasource constructs the wrapper. settings.UID is captured by the
@@ -89,6 +91,11 @@ func NewHdxSqlDatasource(driver sqlds.Driver, settings backend.DataSourceInstanc
 	}
 	ds.Interpolator = interp.Interpolate
 	wrapper.Validator = NewQueryValidator(interp, md)
+	estimateSettings := models.DefaultScanEstimateSettings()
+	if parsed != nil {
+		estimateSettings = parsed.ScanEstimate
+	}
+	wrapper.Estimator = NewScanEstimator(interp, md, estimateSettings)
 	return wrapper
 }
 

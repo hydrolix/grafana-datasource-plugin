@@ -33,8 +33,8 @@ func TestQuoteIdentifier(t *testing.T) {
 		assert.Equal(t, "`events`", q)
 	})
 
-	t.Run("round-trips quotes, backslashes, spaces, dots, and UTF-8", func(t *testing.T) {
-		for _, name := range []string{"a'b", `a\b`, "hello world", "weird.name", "héllo"} {
+	t.Run("round-trips quotes, spaces, dots, and UTF-8", func(t *testing.T) {
+		for _, name := range []string{"a'b", "hello world", "weird.name", "héllo"} {
 			q, err := quoteIdentifier(name)
 			require.NoError(t, err, "quoteIdentifier(%q)", name)
 			stmts, err := parser.NewParser("SELECT 1 FROM " + q).ParseStmts()
@@ -43,6 +43,14 @@ func TestQuoteIdentifier(t *testing.T) {
 			jte := sel.From.Expr.(*parser.JoinTableExpr)
 			ti := jte.Table.Expr.(*parser.TableIdentifier)
 			assert.Equal(t, name, ti.Table.Name, "quoted %q must recover the original name", name)
+		}
+	})
+
+	t.Run("doubles backslashes, which the ClickHouse server unescapes", func(t *testing.T) {
+		for name, want := range map[string]string{`a\b`: "`a\\\\b`", `x\`: "`x\\\\`"} {
+			q, err := quoteIdentifier(name)
+			require.NoError(t, err)
+			assert.Equal(t, want, q, "a trailing backslash must not escape the closing backtick")
 		}
 	})
 

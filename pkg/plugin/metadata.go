@@ -286,10 +286,26 @@ func (p *MetadataProvider) QueryPK(ctx context.Context, headers http.Header, dat
 // DESCRIBE only, not in system.columns. If database is empty, the wrapper's
 // configured default database is used.
 func (p *MetadataProvider) QueryAliases(ctx context.Context, headers http.Header, database, table string) (map[string]string, error) {
+	columns, err := p.queryColumns(ctx, headers, database, table)
+	if err != nil {
+		return nil, err
+	}
+	return columns.aliases, nil
+}
+
+// tableColumns is what DESCRIBE reports of a table.
+type tableColumns struct {
+	types   map[string]string // declared type of every column, ALIAS columns included
+	aliases map[string]string // expression of each ALIAS column
+}
+
+// queryColumns issues QueryAliases' DESCRIBE and also returns every column's
+// declared type.
+func (p *MetadataProvider) queryColumns(ctx context.Context, headers http.Header, database, table string) (tableColumns, error) {
 	if database == "" {
 		defaultDB, err := p.getDefaultDatabase()
 		if err != nil {
-			return nil, err
+			return tableColumns{}, err
 		}
 		database = defaultDB
 	}
@@ -298,36 +314,31 @@ func (p *MetadataProvider) QueryAliases(ctx context.Context, headers http.Header
 		Table:    &parser.Ident{Name: table},
 	})
 	if err != nil {
-		return nil, err
+		return tableColumns{}, err
 	}
 	frame, err := p.executeQuery(ctx, headers, sql, "alias_query")
 	if err != nil {
-		return nil, err
+		return tableColumns{}, err
 	}
-	aliases := map[string]string{}
+	columns := tableColumns{types: map[string]string{}, aliases: map[string]string{}}
 	// DESCRIBE columns: name, type, default_type, default_expression, ...
 	if len(frame.Fields) < 4 {
-		return aliases, nil
+		return columns, nil
 	}
-	for i := 0; i < frame.Fields[0].Len(); i++ {
-		kind, err := GetStringSafe(frame.Fields[2].At(i))
-		if err != nil {
-			return nil, err
+	for row := 0; row < frame.Fields[0].Len(); row++ {
+		var cells [4]string
+		for index := range cells {
+			if cells[index], err = GetStringSafe(frame.Fields[index].At(row)); err != nil {
+				return tableColumns{}, err
+			}
 		}
-		if kind != "ALIAS" {
-			continue
+		name, columnType, kind, expression := cells[0], cells[1], cells[2], cells[3]
+		columns.types[name] = columnType
+		if kind == "ALIAS" {
+			columns.aliases[name] = expression
 		}
-		name, err := GetStringSafe(frame.Fields[0].At(i))
-		if err != nil {
-			return nil, err
-		}
-		expression, err := GetStringSafe(frame.Fields[3].At(i))
-		if err != nil {
-			return nil, err
-		}
-		aliases[name] = expression
 	}
-	return aliases, nil
+	return columns, nil
 }
 
 // QueryKeys issues a DESCRIBE for the given table reference or subquery and

@@ -106,13 +106,7 @@ func (i *HdxInterpolator) Interpolate(
 // SQL. Port of the fork's Interpolator.Interpolate (hydrolix/sqlds@v5.0.1
 // interpolator.go:122).
 func (i *HdxInterpolator) interpolate(ctx context.Context, query *models.HdxQuery) (string, error) {
-	round := query.Round
-	if round == "" {
-		round = i.defaultRound
-	}
-	if round != "" && round != "0" {
-		query.TimeRange = roundTimeRange(query.TimeRange, round)
-	}
+	query.TimeRange = i.macroTimeRange(query)
 
 	// Sort macros so longer names match first; prevents "timeFilter" from
 	// shadowing "timeFilter_ms" at the regex level.
@@ -170,6 +164,19 @@ func (i *HdxInterpolator) interpolate(ctx context.Context, query *models.HdxQuer
 		rawSQL = rawSQL[0:match.pos] + strings.Replace(rawSQL[match.pos:], match.full, res, 1)
 	}
 	return rawSQL, nil
+}
+
+// macroTimeRange is the range the time macros expand to: query's, rounded by
+// its round or else the data source's default round.
+func (i *HdxInterpolator) macroTimeRange(query *models.HdxQuery) backend.TimeRange {
+	round := query.Round
+	if round == "" {
+		round = i.defaultRound
+	}
+	if round != "" && round != "0" {
+		return roundTimeRange(query.TimeRange, round)
+	}
+	return query.TimeRange
 }
 
 // macroMatch is one matched macro call site: the full text (`$__name(args)`),

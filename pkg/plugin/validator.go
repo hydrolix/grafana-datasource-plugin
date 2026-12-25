@@ -77,7 +77,7 @@ func (v *QueryValidator) Validate(ctx context.Context, q models.HdxQuery) (model
 		return models.ValidationResult{}, nil
 	}
 	if tables := unconstrainedPKTables(validateCtx, selectQuery, q.Headers, v.metadataProvider.GetPK, v.metadataProvider.QueryAliases); len(tables) > 0 {
-		return models.ValidationResult{Warning: pkWarning(tables)}, nil
+		return models.ValidationResult{Warning: pkWarning(tables), UnfilteredPrimaryKey: true}, nil
 	}
 	return models.ValidationResult{}, nil
 }
@@ -92,16 +92,25 @@ func (v *QueryValidator) explain(ctx context.Context, q models.HdxQuery, sql str
 	return err
 }
 
-// failure treats any timeout as a warning: sqlds applies the datasource's own
-// query timeout, which may expire before ours.
+// failure treats any timeout as a warning.
 func failure(ctx, validateCtx context.Context, err error) (models.ValidationResult, error) {
+	return classifyFailure(ctx, validateCtx, err, models.ValidationResult{Warning: msgValidationTimedOut},
+		func(text string) models.ValidationResult { return models.ValidationResult{Error: text} })
+}
+
+// classifyFailure returns the caller's error when the caller is gone,
+// timedOut on any timeout, and otherwise failed with err's text. Any timeout
+// counts: sqlds applies the datasource's own query timeout, which may expire
+// before ownCtx's.
+func classifyFailure[Result any](ctx, ownCtx context.Context, err error, timedOut Result, failed func(string) Result) (Result, error) {
 	switch {
 	case ctx.Err() != nil:
-		return models.ValidationResult{}, ctx.Err()
-	case validateCtx.Err() != nil || errors.Is(err, context.DeadlineExceeded):
-		return models.ValidationResult{Warning: msgValidationTimedOut}, nil
+		var gone Result
+		return gone, ctx.Err()
+	case ownCtx.Err() != nil || errors.Is(err, context.DeadlineExceeded):
+		return timedOut, nil
 	default:
-		return models.ValidationResult{Error: errorText(err)}, nil
+		return failed(errorText(err)), nil
 	}
 }
 
@@ -224,10 +233,8 @@ func primaryKeyColumn(ctx context.Context, headers http.Header, resolve pkResolv
 	return namedColumn(primaryKey)
 }
 
-// pkAliases returns table's ALIAS columns whose expression is column itself,
-// whatever their declared type: ClickHouse substitutes an alias before index
-// analysis, so filtering on one filters on column. Lookup failures skip the
-// check, as in primaryKeyColumn.
+// pkAliases returns table's identityAliases of column. Lookup failures skip
+// the check, as in primaryKeyColumn.
 func pkAliases(ctx context.Context, headers http.Header, resolve aliasResolver, table *parser.TableIdentifier, column string) ([]string, bool) {
 	database := databaseOf(table)
 	aliases, err := resolve(ctx, headers, database, table.Table.Name)
@@ -237,13 +244,20 @@ func pkAliases(ctx context.Context, headers http.Header, resolve aliasResolver, 
 		}
 		return nil, false
 	}
+	return identityAliases(aliases, column), true
+}
+
+// identityAliases returns the ALIAS columns whose expression is column itself,
+// whatever their declared type: ClickHouse substitutes an alias before index
+// analysis, so filtering on one filters on column.
+func identityAliases(aliases map[string]string, column string) []string {
 	var names []string
 	for name, expression := range aliases {
 		if target, ok := namedColumn(expression); ok && target == column {
 			names = append(names, name)
 		}
 	}
-	return names, true
+	return names
 }
 
 func databaseOf(table *parser.TableIdentifier) string {
@@ -277,7 +291,10 @@ func newSelectGraph(stmt *parser.SelectQuery) selectGraph {
 				}
 			}
 		case *parser.SelectQuery:
-			graph.selects = append(graph.selects, n)
+			// Walk visits EXCEPT and INTERSECT branches twice.
+			if !slices.Contains(graph.selects, n) {
+				graph.selects = append(graph.selects, n)
+			}
 		}
 		return true
 	})

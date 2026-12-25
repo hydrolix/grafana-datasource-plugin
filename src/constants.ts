@@ -3,6 +3,9 @@ export const SHOW_INTERPOLATED_QUERY_ERRORS = false;
 // ${__hydrolix.app} on validation dry-runs, to tell them apart in query logs.
 export const VALIDATION_QUERY_SOURCE = "query-validation";
 
+// ${__hydrolix.app} on scan estimates.
+export const ESTIMATE_QUERY_SOURCE = "query-estimate";
+
 export const VALIDATION_DEBOUNCE_MS = 1000;
 
 export const SYNTHETIC_NULL = "__null__";

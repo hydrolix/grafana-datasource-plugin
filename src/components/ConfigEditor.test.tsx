@@ -289,6 +289,38 @@ describe("ConfigEditor", () => {
     );
   });
 
+  it("writes scanEstimate.enabled on toggle, keeping the other scanEstimate keys", () => {
+    const onOptionsChange = jest.fn();
+    render(
+      <ConfigEditor
+        {...getDefaultProps({ scanEstimate: { partitionsCheapBelow: 50 } })}
+        onOptionsChange={onOptionsChange}
+      />
+    );
+    expandAdditionalSettings();
+    const toggle = screen.getByLabelText(
+      labels.scanEstimate.label
+    ) as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    fireEvent.click(toggle);
+    expect(onOptionsChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        jsonData: expect.objectContaining({
+          host: "https://domain.com",
+          scanEstimate: { partitionsCheapBelow: 50, enabled: true },
+        }),
+      })
+    );
+  });
+
+  it("labels the scan estimate toggle as experimental", () => {
+    render(<ConfigEditor {...getDefaultProps({})} />);
+    expandAdditionalSettings();
+    expect(
+      screen.getByLabelText("Scan estimate (experimental)")
+    ).toBeInTheDocument();
+  });
+
   describe("query settings", () => {
     const querySettingsLabels = allLabels.components.querySettings;
     const maxRows = querySettingsLabels.values.find(
