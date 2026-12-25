@@ -17,6 +17,9 @@ updates:
       # @grafana/runtime still pins @grafana/ui 13.x. Lift once it moves to 100+.
       - dependency-name: '@grafana/ui'
         versions: ['>=100.0.0']
+      # @grafana/plugin-ui only accepts jest-dom ^7. Lift once it supports 8.
+      - dependency-name: '@testing-library/jest-dom'
+        versions: ['>=8.0.0']
     open-pull-requests-limit: 5
     commit-message:
       prefix: 'chore'
